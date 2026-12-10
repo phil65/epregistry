@@ -208,6 +208,35 @@ def test_editable_packages_ignores_unrelated_pth(tmp_path):
     assert _editable_packages(dist) == set()
 
 
+def test_editable_packages_relative_pth_line(tmp_path):
+    """A relative .pth line is relative to the .pth file's directory, like in `site`.
+
+    Failed before the fix: the line was resolved against the working directory.
+    """
+    from epregistry.package_to_distribution import _editable_packages
+
+    src = tmp_path / "src"
+    (src / "foo_bar").mkdir(parents=True)
+    (src / "foo_bar" / "__init__.py").write_text("")
+    dist = _make_editable_dist(tmp_path, "../src\n")
+    assert _editable_packages(dist) == {"foo_bar"}
+
+
+def test_editable_packages_pth_with_bom(tmp_path):
+    """A .pth file with a UTF-8 BOM (Windows PowerShell 5.1) is read like `site` does.
+
+    Failed before the fix: the BOM stayed in front of the first path.
+    """
+    from epregistry.package_to_distribution import _editable_packages
+
+    src = tmp_path / "src"
+    (src / "foo_bar").mkdir(parents=True)
+    (src / "foo_bar" / "__init__.py").write_text("")
+    dist = _make_editable_dist(tmp_path, "")
+    (tmp_path / "site" / "foo_bar.pth").write_text(f"{src}\n", encoding="utf-8-sig")
+    assert _editable_packages(dist) == {"foo_bar"}
+
+
 def test_own_distribution_resolves():
     """Epregistry resolves itself, also when installed in editable mode."""
     assert distribution_to_package("epregistry") == "epregistry"

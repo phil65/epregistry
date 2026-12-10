@@ -41,14 +41,17 @@ def _editable_packages(dist: Distribution) -> set[str]:
         if file.suffix != ".pth":
             continue
         try:
-            content = file.read_text()
+            # utf-8-sig: `site` accepts a BOM too
+            content = file.read_text(encoding="utf-8-sig")
         except OSError, UnicodeDecodeError:
             continue
+        # Like `site`: relative lines are relative to the directory of the .pth file
+        site_dir = Path(file.locate()).parent
         for raw_line in content.splitlines():
             line = raw_line.strip()
             if not line or line.startswith(("#", "import ", "import\t")):
                 continue
-            directory = Path(line)
+            directory = site_dir / line
             if (directory / candidate / "__init__.py").is_file() or (
                 directory / f"{candidate}.py"
             ).is_file():
