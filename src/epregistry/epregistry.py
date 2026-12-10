@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
-    from importlib.metadata import Distribution, EntryPoint
+    from importlib.metadata import Distribution, EntryPoint, PackageMetadata
 
 
 logger = logging.getLogger(__name__)
@@ -23,8 +23,9 @@ _entry_point_cache: dict[str, dict[str, EntryPoint]] | None = None
 _entry_point_cache_lock = threading.Lock()
 _EMPTY_GROUP: Mapping[str, EntryPoint] = MappingProxyType({})
 # Distribution names of the cached entry points, by Distribution object (hashed
-# by identity; holding them as keys keeps ids from being reused)
-_dist_names: dict[Distribution, str] = {}
+# by identity; holding them as keys keeps ids from being reused); None if the
+# distribution has no metadata or no Name
+_dist_names: dict[Distribution, str | None] = {}
 
 
 def _initialize_cache() -> dict[str, dict[str, EntryPoint]]:
@@ -356,11 +357,12 @@ class EntryPointRegistry[T = Any]:
         if not ep:
             msg = f"No entry point named '{name}' found in group '{self.group}'"
             raise ValueError(msg)
+        metadata = _dist_metadata(ep.dist) if ep.dist else None
         return {
             "module": ep.module,
             "attr": ep.attr,
-            "dist": ep.dist.metadata["Name"] if ep.dist else None,
-            "version": ep.dist.version if ep.dist else None,
+            "dist": metadata.get("Name") if metadata is not None else None,
+            "version": metadata.get("Version") if metadata is not None else None,
         }
 
     def get_extension_point_dir(self, name: str) -> pathlib.Path:
@@ -379,18 +381,35 @@ class EntryPointRegistry[T = Any]:
         return path.parent
 
 
+def _dist_metadata(dist: Distribution) -> PackageMetadata | None:
+    """Return the metadata of a distribution, None if it has no metadata file.
+
+    A `.dist-info` directory without METADATA (e.g. left over from an interrupted
+    uninstall) still provides entry points. Python 3.15 raises `MetadataNotFound`
+    (a `FileNotFoundError`) for it, 3.14 returns empty metadata.
+    """
+    try:
+        return dist.metadata
+    except FileNotFoundError:
+        return None
+
+
 def _dist_name(ep: EntryPoint) -> str | None:
     """Return the distribution name of a cached entry point.
 
     `Distribution.metadata` parses the METADATA file on every access, so the name
     is kept per Distribution object (entry points of one distribution share it);
-    `clear_entry_point_cache()` drops the names too.
+    `clear_entry_point_cache()` drops the names too. None if the distribution has
+    no metadata or no Name (`metadata["Name"]` raises KeyError for that on 3.15).
     """
     if (dist := ep.dist) is None:
         return None
-    if (name := _dist_names.get(dist)) is None:
-        name = _dist_names[dist] = dist.metadata["Name"]
-    return name
+    try:
+        return _dist_names[dist]
+    except KeyError:
+        metadata = _dist_metadata(dist)
+        name = _dist_names[dist] = metadata.get("Name") if metadata is not None else None
+        return name
 
 
 def available_groups() -> list[str]:

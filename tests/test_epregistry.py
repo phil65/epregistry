@@ -223,3 +223,58 @@ def test_same_name_keeps_first_entry_point(monkeypatch: pytest.MonkeyPatch):
     finally:
         monkeypatch.undo()
         clear_entry_point_cache()
+
+
+@pytest.fixture
+def broken_dists(tmp_path, monkeypatch: pytest.MonkeyPatch):
+    """Put two distributions with entry points but unusable metadata on sys.path.
+
+    `ghost` has no METADATA at all (e.g. left over from an interrupted uninstall),
+    `noname` has METADATA without a Name.
+    """
+    from epregistry import clear_caches
+
+    ghost = tmp_path / "ghost-1.0.dist-info"
+    ghost.mkdir()
+    (ghost / "entry_points.txt").write_text("[epregistry.test.broken]\nghost = os:getcwd\n")
+    noname = tmp_path / "noname-1.0.dist-info"
+    noname.mkdir()
+    (noname / "METADATA").write_text("Metadata-Version: 2.1\nVersion: 1.0\n")
+    (noname / "entry_points.txt").write_text("[epregistry.test.broken]\nnoname = os:getpid\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    clear_caches()
+    yield
+    monkeypatch.undo()
+    clear_caches()
+
+
+@pytest.mark.usefixtures("broken_dists")
+def test_distributions_without_metadata_are_skipped():
+    """Python 3.15 raises for missing metadata / Name (3.14 warns): no crash, no name.
+
+    Failed before the fix on 3.15 (KeyError, MetadataNotFound) and, with warnings
+    as errors, on 3.14 (DeprecationWarning from `metadata["Name"]`).
+    """
+    import warnings
+
+    from epregistry import (
+        filter_entry_points,
+        get_packages_distributions,
+        list_distributions,
+        search_entry_points,
+    )
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        registry = EntryPointRegistry[Any]("epregistry.test.broken")
+        assert sorted(registry.names()) == ["ghost", "noname"]
+        assert "pytest" in list_distributions()
+        assert None not in list_distributions()
+        assert "epregistry.test.broken" in search_entry_points("broken")
+        assert "epregistry.test.broken" not in search_entry_points("ghost", include_names=False)
+        assert filter_entry_points(group="epregistry.test.broken", distribution="*") == {}
+        assert "pytest" in get_packages_distributions()
+        for name in ("ghost", "noname"):
+            metadata = registry.get_metadata(name)
+            assert metadata["dist"] is None
+        assert registry.get_metadata("noname")["version"] == "1.0"

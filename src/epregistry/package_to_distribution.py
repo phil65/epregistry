@@ -4,12 +4,18 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal, overload
 
-from epregistry.epregistry import clear_entry_point_cache
+from epregistry.epregistry import _dist_metadata, clear_entry_point_cache
 
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
     from importlib.metadata import Distribution
+
+
+def _dist_name(dist: Distribution) -> str | None:
+    """Return the Name of a distribution, None if it has no metadata or no Name."""
+    metadata = _dist_metadata(dist)
+    return metadata.get("Name") if metadata is not None else None
 
 
 def _editable_packages(dist: Distribution) -> set[str]:
@@ -27,7 +33,7 @@ def _editable_packages(dist: Distribution) -> set[str]:
     Returns:
         The set of top-level package names found (empty or a single name)
     """
-    name = dist.metadata.get("Name")
+    name = _dist_name(dist)
     if not name:
         return set()
     candidate = name.lower().replace("-", "_").replace(".", "_")
@@ -79,7 +85,7 @@ def get_packages_distributions() -> Mapping[str, Sequence[str]]:
     mapping = {pkg: list(dists) for pkg, dists in packages_distributions().items()}
     known = {dist for dists in mapping.values() for dist in dists}
     for dist in distributions():
-        name = dist.metadata.get("Name")
+        name = _dist_name(dist)
         if not name or name in known:
             continue
         for pkg in _editable_packages(dist):
