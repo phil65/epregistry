@@ -44,7 +44,7 @@ pip install epregistry
 uv add epregistry
 ```
 
-Requires Python 3.13 or newer.
+Requires Python 3.14 or newer.
 
 ## Basic Usage
 
@@ -264,5 +264,8 @@ The Entry Point Registry integrates with Python's [`importlib.metadata`](https:/
 
 > **📝 Note: Automatic Caching**
 > Both registry types implement automatic caching of entry points for better performance.
-> The cache is initialized on first use and shared across all registry instances.
-> Entry points of packages installed after the cache was built are not picked up.
+> The cache is initialized on first use and shared across all registry instances (it is
+> safe to use from several threads, also on free-threaded Python). After installing or
+> removing packages at runtime, call `clear_entry_point_cache()` (entry points) or
+> `clear_caches()` (entry points and name conversion); existing registries then see the
+> new state.

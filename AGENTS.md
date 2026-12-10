@@ -12,15 +12,19 @@ helpers, and package-name <-> distribution-name conversion. It is used by other 
 - `src/epregistry/epregistry.py`: entry point registries.
   - `_get_entry_point_cache()` builds the module-global `_entry_point_cache`
     (`{group: {name: EntryPoint}}`, first of same-named entry points wins) once, under a lock
-    (double-checked); every registry and helper shares it and treats it as read-only.
-    `clear_entry_point_cache()` drops it (and the per-Distribution name cache `_dist_names`
-    used by the search/filter helpers).
+    (double-checked); every registry and helper shares it, the groups are
+    `MappingProxyType`. `clear_entry_point_cache()` drops it (and the per-Distribution name
+    cache `_dist_names` used by the search/filter helpers).
+  - `_dist_metadata()` / `_dist_name()`: distribution metadata tolerant of `.dist-info`
+    directories without METADATA or Name (Python 3.15 raises `MetadataNotFound` /
+    `KeyError` there; the name is then `None`).
   - `EntryPointRegistry[T]`: view on one group (`get`, `load`, `__getitem__`, `names`,
     `get_all`, `load_all`, `get_metadata`, `get_extension_point_dir`). Looks the group up
     on each access (an unknown group is empty and never added); `get_all()` returns a copy.
   - `ModuleEntryPointRegistry[T]`: view on all entry points whose `ep.module` equals the
-    given module or starts with `"<module>."`, grouped by group (per-instance cache, rebuilt
-    when the global cache was refreshed; `get_all`/`get_group` return copies).
+    given module or starts with `"<module>."` (all of them for `module=None`), grouped by
+    group. Per-instance view stored with its source cache in one attribute (`_view`), rebuilt
+    when the global cache was refreshed; `get_all`/`get_group` return copies.
   - Free functions: `available_groups`, `filter_entry_points` (fnmatch wildcards,
     case-insensitive), `search_entry_points` (substring), `list_distributions`,
     `get_all_entry_points`.
@@ -29,13 +33,15 @@ helpers, and package-name <-> distribution-name conversion. It is used by other 
   - `get_packages_distributions()` (cached) also adds packages of `.pth`-based editable
     installs (uv_build editables only ship a `.pth` file) via `_editable_packages()`.
   - Normalized lookup maps (`_get_normalized_pkg_dist_map`, `_get_normalized_dist_pkg_map`)
-    lowercase and map `-` to `_`; leading underscores are stripped only for matching, the
-    returned package names are the real (importable) ones.
+    lowercase and map `-` to `_` (distribution names like PEP 503: `-`, `_`, `.`); leading
+    underscores are stripped only for matching, the returned package names are the real
+    (importable) ones. `.pth` lines are read like `site` does (relative to the `.pth`
+    directory, BOM allowed).
   - Cached results are read-only (`MappingProxyType`, tuples, `frozenset`) or copies, so
     callers can't corrupt the caches.
   - `package_to_distribution(s)`, `distribution_to_package(s)` (`fallback=True` returns a
     normalized guess instead of `None`), `clear_caches()` (also clears the entry point
-    cache), `get_cache_info()`. `distribution_to_package` picks deterministically
+    cache; clears in dependency order, base mapping first), `get_cache_info()`. `distribution_to_package` picks deterministically
     (`_primary_package`: the package named like the distribution, else no leading
     underscore, shortest, alphabetical).
 - `src/epregistry/log.py`: `get_logger()` helper (currently not used internally).
@@ -50,7 +56,7 @@ helpers, and package-name <-> distribution-name conversion. It is used by other 
 | Search / filter / discovery helpers | `src/epregistry/epregistry.py` (bottom) |
 | Package <-> distribution mapping, editable installs | `src/epregistry/package_to_distribution.py` |
 | Public API surface | `src/epregistry/__init__.py` |
-| Tests | `tests/test_epregistry.py`, `tests/test_module_epregistry.py`, `tests/test_package_to_distribution.py`, fixtures in `tests/conftest.py` |
+| Tests | `tests/test_epregistry.py`, `tests/test_module_epregistry.py`, `tests/test_package_to_distribution.py`, `tests/test_threading.py` (concurrency stress), fixtures in `tests/conftest.py` |
 | CI | `.github/workflows/build.yml`, `.github/workflows/documentation.yml` |
 | Dev tasks | `duties.py` |
 
@@ -58,8 +64,8 @@ helpers, and package-name <-> distribution-name conversion. It is used by other 
 
 ```bash
 uv sync --all-extras                 # setup (default groups: dev, lint, docs)
-uv run pytest                        # tests (duty: `uv run duty test`)
-uvx ruff check . && uvx ruff format --check .   # lint (CI uses the latest ruff)
+uv run pytest                        # tests (duty: `uv run duty test`; CI: `-n auto`)
+uv run ruff check . && uv run ruff format --check .   # lint (ruff/ty pinned in the lint group)
 uv run ty check                      # type check, src/ only; warnings fail CI
 uv run deptry src                    # dependency hygiene
 uv run mknodes build          # docs (duty: `uv run duty build`; `serve` to preview)
@@ -85,15 +91,20 @@ uv run duty version patch            # bump version, commit and tag (owner only)
 - Copier-managed project (`.copier-answers.yml`, template `copier-phil65`). Workflows,
   `duties.py`, `.pre-commit-config.yaml` and most of `pyproject.toml` come from the template;
   avoid hand-editing them. Add dependencies only below the `# Only add below (Copier)` markers.
-- The global entry point cache is filled once per process and never invalidated: entry points
-  of packages installed later are not seen. `package_to_distribution.clear_caches()` only
-  clears the name-conversion caches, not the entry point cache.
-- `EntryPointRegistry("x")` inserts an empty group `"x"` into the shared cache, so
-  `available_groups()` also lists groups that were only queried.
+- The global entry point cache is filled once per process: entry points of packages
+  installed later are only seen after `clear_entry_point_cache()` / `clear_caches()`.
+- The module-level caches must stay safe on free-threaded Python (CI runs a 3.14t job,
+  allowed to fail): build shared state under a lock or publish it in one assignment, hand
+  out read-only objects or copies. `tests/test_threading.py` stresses this.
+- Tests mutate the process-wide caches (monkeypatched `entry_points` /
+  `packages_distributions`) and must clear them in `finally`; CI runs them with
+  pytest-xdist (one process per worker).
 - `get_extension_point_dir()` only works for loaded objects with a `__file__` (modules);
   it asserts otherwise.
 - Editable-install detection only covers the case where the normalized distribution name is
   a package/module in a directory listed in the distribution's `.pth` file. Editables whose
   import name differs from the distribution name still return `None` (use `fallback=True`).
 - pytest >= 9: pytest's console scripts point to `_pytest.config`, not `pytest`.
-- `uv.lock` is gitignored. The docs group pulls in a large dependency tree (mkdocs-mknodes).
+- `uv.lock` is gitignored. The docs group pulls in a large dependency tree (mknodes).
+- Template v2.18: pytest runs in the pre-push hook, not on commit (`prek install` sets
+  up the hook types).
