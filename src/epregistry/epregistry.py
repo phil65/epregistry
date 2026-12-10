@@ -16,6 +16,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# (global cache a module view was built from, the view)
+type _ModuleView = tuple[dict[str, dict[str, EntryPoint]], dict[str, list[EntryPoint]]]
+
 # Global cache for ALL entry points across all groups: {group: {name: EntryPoint}}.
 # Built lazily under a lock (double-checked, so concurrent first calls under
 # free-threading build it once); `clear_entry_point_cache()` drops it.
@@ -109,9 +112,9 @@ class ModuleEntryPointRegistry[T = Any]:
             module: The module name to manage entry points for.
         """
         self.module = module
-        self._cache: dict[str, list[EntryPoint]] | None = None
-        # The global cache the module view was built from (rebuilt after a refresh)
-        self._source: dict[str, dict[str, EntryPoint]] | None = None
+        # (global cache it was built from, module view); rebuilt after a refresh.
+        # One attribute, so threads never pair a view with another global cache.
+        self._view: _ModuleView | None = None
 
     def __repr__(self) -> str:
         return f"{self.__class__.__name__}({self.module!r})"
@@ -119,13 +122,13 @@ class ModuleEntryPointRegistry[T = Any]:
     @property
     def cache(self) -> dict[str, list[EntryPoint]]:
         """Get the module-specific cache of entry points."""
-        if self._cache is None or self._source is not _get_entry_point_cache():
-            self._build_cache()
-        assert self._cache is not None
-        return self._cache
+        view = self._view
+        if view is None or view[0] is not _get_entry_point_cache():
+            view = self._view = self._build_view()
+        return view[1]
 
-    def _build_cache(self) -> None:
-        """Build the module-specific cache from the global entry point cache."""
+    def _build_view(self) -> _ModuleView:
+        """Build the module-specific view of the global entry point cache."""
         result: defaultdict[str, list[EntryPoint]] = defaultdict(list)
         global_cache = self._get_cache()
 
@@ -141,8 +144,7 @@ class ModuleEntryPointRegistry[T = Any]:
                     if ep.module == self.module or ep.module.startswith(module_with_dot):
                         result[ep.group].append(ep)
 
-        self._cache = dict(result)
-        self._source = global_cache
+        return global_cache, dict(result)
 
     @staticmethod
     def _get_cache() -> dict[str, dict[str, EntryPoint]]:

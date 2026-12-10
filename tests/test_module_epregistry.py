@@ -131,7 +131,8 @@ def test_cache_building():
     registry = ModuleEntryPointRegistry[Any](PYTEST_MODULE)
     # Access cache to trigger building
     cache = registry.cache
-    assert cache is registry._cache
+    assert registry._view is not None
+    assert cache is registry._view[1]
     # Accessing again should use the same cache
     assert registry.cache is cache
 
