@@ -192,3 +192,19 @@ def test_module_registry_get_all_returns_copy():
         eps.append(None)  # ty: ignore[invalid-argument-type]
     assert "BOGUS" not in registry.get_all()
     assert all(ep is not None for eps in registry.get_all().values() for ep in eps)
+
+
+def test_registry_without_module_contains_everything():
+    """No module (mknodes' default_factory) gives all entry points by group."""
+    from epregistry import get_all_entry_points
+
+    registry = ModuleEntryPointRegistry[Any]()
+    assert len(registry) == len(get_all_entry_points())
+    assert "console_scripts" in registry
+    assert repr(registry) == "ModuleEntryPointRegistry(None)"
+
+
+def test_module_prefix_does_not_match_other_modules():
+    """`_pytest` matches `_pytest.config`, not a module that only starts with it."""
+    registry = ModuleEntryPointRegistry[Any]("_pyt")
+    assert len(registry) == 0

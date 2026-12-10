@@ -385,3 +385,11 @@ def test_distribution_to_packages_dotted_distribution_name(monkeypatch: pytest.M
     finally:
         monkeypatch.undo()
         clear_caches()
+
+
+def test_distribution_to_package_fallback():
+    assert distribution_to_package(NONEXISTENT_DISTRIBUTION, fallback=True) == (
+        NONEXISTENT_DISTRIBUTION.lower()
+    )
+    assert distribution_to_package("Some-Unknown-Dist", fallback=True) == "some_unknown_dist"
+    assert distribution_to_package(KNOWN_DISTRIBUTION, fallback=True) == KNOWN_PACKAGE

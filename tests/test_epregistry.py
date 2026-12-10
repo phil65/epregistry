@@ -288,3 +288,88 @@ def test_registry_cache_is_read_only(registry: EntryPointRegistry[Callable[..., 
     with pytest.raises(TypeError):
         registry.cache["BOGUS"] = None  # ty: ignore[invalid-assignment]
     assert "BOGUS" not in EntryPointRegistry[Any](CONSOLE_SCRIPTS)
+
+
+def test_get_all_entry_points():
+    from epregistry import get_all_entry_points
+
+    eps = get_all_entry_points()
+    assert any(ep.group == CONSOLE_SCRIPTS and ep.name == "pytest" for ep in eps)
+    assert len(eps) == sum(len(EntryPointRegistry[Any](g)) for g in available_groups())
+
+
+def test_load_all_skips_failing_entry_points(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    from importlib.metadata import EntryPoint
+    import os
+
+    from epregistry import clear_entry_point_cache, epregistry as mod
+
+    group = "epregistry.test.load_all"
+    good = EntryPoint(name="good", value="os:getcwd", group=group)
+    bad = EntryPoint(name="bad", value="epregistry_no_such_module:x", group=group)
+    monkeypatch.setattr(mod, "entry_points", lambda: [good, bad])
+    clear_entry_point_cache()
+    try:
+        with caplog.at_level("WARNING", logger="epregistry"):
+            loaded = EntryPointRegistry[Callable[..., Any]](group).load_all()
+        assert loaded == {"good": os.getcwd}
+        assert "'bad'" in caplog.text
+    finally:
+        monkeypatch.undo()
+        clear_entry_point_cache()
+
+
+def test_get_extension_point_dir(monkeypatch: pytest.MonkeyPatch):
+    from importlib.metadata import EntryPoint
+    import pathlib
+
+    from epregistry import clear_entry_point_cache, epregistry as mod
+
+    group = "epregistry.test.dir"
+    ep = EntryPoint(name="registry", value="epregistry.epregistry", group=group)
+    monkeypatch.setattr(mod, "entry_points", lambda: [ep])
+    clear_entry_point_cache()
+    try:
+        path = EntryPointRegistry[Any](group).get_extension_point_dir("registry")
+        assert path == pathlib.Path(mod.__file__).resolve().parent
+    finally:
+        monkeypatch.undo()
+        clear_entry_point_cache()
+
+
+def test_filter_entry_points():
+    from epregistry import filter_entry_points
+
+    result = filter_entry_points(group="console_*", name_pattern="PY?EST")
+    assert list(result) == [CONSOLE_SCRIPTS]
+    assert "pytest" in result[CONSOLE_SCRIPTS]
+    assert all(name.lower().startswith("py") for name in result[CONSOLE_SCRIPTS])
+    by_dist = filter_entry_points(distribution="pytest")
+    assert "pytest" in by_dist[CONSOLE_SCRIPTS]
+    assert filter_entry_points(group="no.such.group*") == {}
+
+
+def test_search_entry_points():
+    from epregistry import search_entry_points
+
+    by_name = search_entry_points("py.test", include_groups=False, include_distributions=False)
+    assert "py.test" in by_name[CONSOLE_SCRIPTS]
+    by_group = search_entry_points("CONSOLE_SCR", include_names=False)
+    assert by_group[CONSOLE_SCRIPTS] == EntryPointRegistry[Any](CONSOLE_SCRIPTS).get_all()
+    nothing = search_entry_points(
+        "pytest", include_groups=False, include_names=False, include_distributions=False
+    )
+    assert nothing == {}
+
+
+def test_list_distributions():
+    from epregistry import list_distributions
+
+    dists = list_distributions()
+    assert {"pytest", "pytest-cov"} <= dists
+
+
+def test_repr():
+    assert repr(EntryPointRegistry[Any](CONSOLE_SCRIPTS)) == "EntryPointRegistry('console_scripts')"
