@@ -339,6 +339,27 @@ def test_get_extension_point_dir(monkeypatch: pytest.MonkeyPatch):
         clear_entry_point_cache()
 
 
+def test_get_extension_point_dir_errors(monkeypatch: pytest.MonkeyPatch):
+    """Regression: bare asserts (skipped under -O, then a confusing TypeError)."""
+    from importlib.metadata import EntryPoint
+
+    from epregistry import clear_entry_point_cache, epregistry as mod
+
+    group = "epregistry.test.dir_errors"
+    ep = EntryPoint(name="func", value="epregistry.epregistry:clear_entry_point_cache", group=group)
+    monkeypatch.setattr(mod, "entry_points", lambda: [ep])
+    clear_entry_point_cache()
+    try:
+        registry = EntryPointRegistry[Any](group)
+        with pytest.raises(KeyError, match="No entry point 'missing'"):
+            registry.get_extension_point_dir("missing")
+        with pytest.raises(TypeError, match="without a __file__"):
+            registry.get_extension_point_dir("func")
+    finally:
+        monkeypatch.undo()
+        clear_entry_point_cache()
+
+
 def test_filter_entry_points():
     from epregistry import filter_entry_points
 

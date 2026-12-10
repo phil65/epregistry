@@ -377,13 +377,23 @@ class EntryPointRegistry[T = Any]:
 
         Args:
             name: The name of the entry point.
+
+        Raises:
+            KeyError: There is no entry point with this name in the group.
+            TypeError: The loaded object has no `__file__` (e.g. a class or function).
         """
-        ep = self.load(name)
-        assert ep
-        file_path = getattr(ep, "__file__", None)
-        assert isinstance(file_path, str)
-        path = pathlib.Path(file_path).resolve()
-        return path.parent
+        if (entry_point := self.get(name)) is None:
+            msg = f"No entry point {name!r} in group {self.group!r}"
+            raise KeyError(msg)
+        loaded = entry_point.load()
+        file_path = getattr(loaded, "__file__", None)
+        if not isinstance(file_path, str):
+            msg = (
+                f"Entry point {name!r} ({entry_point.value}) loads {type(loaded).__name__} "
+                "without a __file__: it must point to a module"
+            )
+            raise TypeError(msg)
+        return pathlib.Path(file_path).resolve().parent
 
 
 def _dist_metadata(dist: Distribution) -> PackageMetadata | None:
