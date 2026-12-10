@@ -278,3 +278,13 @@ def test_distributions_without_metadata_are_skipped():
             metadata = registry.get_metadata(name)
             assert metadata["dist"] is None
         assert registry.get_metadata("noname")["version"] == "1.0"
+
+
+def test_registry_cache_is_read_only(registry: EntryPointRegistry[Callable[..., Any]]):
+    """The public `cache` property can't be used to corrupt the shared cache.
+
+    Failed before the fix: it returned the shared group dict itself.
+    """
+    with pytest.raises(TypeError):
+        registry.cache["BOGUS"] = None  # ty: ignore[invalid-assignment]
+    assert "BOGUS" not in EntryPointRegistry[Any](CONSOLE_SCRIPTS)

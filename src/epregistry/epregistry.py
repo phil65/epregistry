@@ -16,13 +16,15 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# {group: {name: EntryPoint}}, the groups read-only
+type _EntryPointCache = dict[str, Mapping[str, EntryPoint]]
 # (global cache a module view was built from, the view)
-type _ModuleView = tuple[dict[str, dict[str, EntryPoint]], dict[str, list[EntryPoint]]]
+type _ModuleView = tuple[_EntryPointCache, dict[str, list[EntryPoint]]]
 
 # Global cache for ALL entry points across all groups: {group: {name: EntryPoint}}.
 # Built lazily under a lock (double-checked, so concurrent first calls under
 # free-threading build it once); `clear_entry_point_cache()` drops it.
-_entry_point_cache: dict[str, dict[str, EntryPoint]] | None = None
+_entry_point_cache: _EntryPointCache | None = None
 _entry_point_cache_lock = threading.Lock()
 _EMPTY_GROUP: Mapping[str, EntryPoint] = MappingProxyType({})
 # Distribution names of the cached entry points, by Distribution object (hashed
@@ -31,12 +33,13 @@ _EMPTY_GROUP: Mapping[str, EntryPoint] = MappingProxyType({})
 _dist_names: dict[Distribution, str | None] = {}
 
 
-def _initialize_cache() -> dict[str, dict[str, EntryPoint]]:
+def _initialize_cache() -> _EntryPointCache:
     """Read ALL entry points into a nested dictionary.
 
     Returns:
         dict: A nested dictionary mapping group names to their entry points.
-            Structure: {group_name: {entry_point_name: entry_point}}
+            Structure: {group_name: {entry_point_name: entry_point}}, the
+            groups as read-only mappings
             Of same-named entry points in a group the first one wins (sys.path
             order, like `importlib.metadata` resolves distributions).
     """
@@ -53,10 +56,10 @@ def _initialize_cache() -> dict[str, dict[str, EntryPoint]]:
             )
             continue
         group[ep.name] = ep
-    return dict(all_entry_points)
+    return {group: MappingProxyType(eps) for group, eps in all_entry_points.items()}
 
 
-def _get_entry_point_cache() -> dict[str, dict[str, EntryPoint]]:
+def _get_entry_point_cache() -> _EntryPointCache:
     """Get or initialize the global entry point cache (treat it as read-only)."""
     global _entry_point_cache
     if (cache := _entry_point_cache) is not None:
@@ -147,7 +150,7 @@ class ModuleEntryPointRegistry[T = Any]:
         return global_cache, dict(result)
 
     @staticmethod
-    def _get_cache() -> dict[str, dict[str, EntryPoint]]:
+    def _get_cache() -> _EntryPointCache:
         """Get the global entry point cache (read-only)."""
         return _get_entry_point_cache()
 
@@ -235,7 +238,7 @@ class EntryPointRegistry[T = Any]:
         return self._get_cache().get(self.group, _EMPTY_GROUP)
 
     @staticmethod
-    def _get_cache() -> dict[str, dict[str, EntryPoint]]:
+    def _get_cache() -> _EntryPointCache:
         """Get the global entry point cache (read-only)."""
         return _get_entry_point_cache()
 
