@@ -284,13 +284,17 @@ def clear_caches() -> None:
     Example:
         >>> clear_caches()  # Clear all cached mappings
     """
+    # Dependencies before the caches built from them: a lookup in another thread
+    # refills a cache either from already cleared (fresh) data or before that cache
+    # is cleared itself. Only a lookup that read the old data before this call
+    # started can still store it (no lock around the functools caches).
+    get_packages_distributions.cache_clear()
     _get_normalized_pkg_dist_map.cache_clear()
     _get_normalized_dist_pkg_map.cache_clear()
-    get_packages_distributions.cache_clear()
     _package_to_distributions_impl.cache_clear()
     package_to_distribution.cache_clear()
-    _distribution_to_package_impl.cache_clear()
     distribution_to_packages.cache_clear()
+    _distribution_to_package_impl.cache_clear()
     clear_entry_point_cache()
 
 

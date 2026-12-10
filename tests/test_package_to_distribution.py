@@ -333,3 +333,35 @@ def test_clear_caches_also_clears_entry_points(monkeypatch: pytest.MonkeyPatch):
     finally:
         monkeypatch.undo()
         clear_caches()
+
+
+def test_lookup_during_clear_caches_gets_fresh_data(monkeypatch: pytest.MonkeyPatch):
+    """A lookup that runs while clear_caches() is half done doesn't cache stale data.
+
+    Simulates another thread looking up right after the first derived cache was
+    cleared. Failed before the fix: the base mapping was cleared last, so the
+    lookup refilled the derived map from the stale base mapping and kept it.
+    """
+    import sys
+
+    mod = sys.modules["epregistry.package_to_distribution"]
+    installed = {"oldpkg": ["old-dist"]}
+    monkeypatch.setattr(mod, "packages_distributions", lambda: installed)
+    monkeypatch.setattr(mod, "distributions", list)
+    clear_caches()
+    try:
+        assert distribution_to_packages("new-dist") == frozenset()
+        installed = {"newpkg": ["new-dist"]}
+        original_clear = _get_normalized_dist_pkg_map.cache_clear
+
+        def clear_then_lookup():
+            original_clear()
+            distribution_to_packages("old-dist")  # "another thread", not cached yet
+
+        monkeypatch.setattr(_get_normalized_dist_pkg_map, "cache_clear", clear_then_lookup)
+        clear_caches()
+        assert distribution_to_packages("new-dist") == {"newpkg"}
+        assert package_to_distribution("newpkg") == "new-dist"
+    finally:
+        monkeypatch.undo()
+        clear_caches()
