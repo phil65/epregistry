@@ -365,3 +365,23 @@ def test_lookup_during_clear_caches_gets_fresh_data(monkeypatch: pytest.MonkeyPa
     finally:
         monkeypatch.undo()
         clear_caches()
+
+
+def test_distribution_to_packages_dotted_distribution_name(monkeypatch: pytest.MonkeyPatch):
+    """Names are compared normalized like PEP 503 (`-`, `_` and `.` are equal).
+
+    Failed before the fix: "jaraco-functools" didn't find "jaraco.functools".
+    """
+    import sys
+
+    mod = sys.modules["epregistry.package_to_distribution"]
+    monkeypatch.setattr(mod, "packages_distributions", lambda: {"jaraco": ["jaraco.functools"]})
+    monkeypatch.setattr(mod, "distributions", list)
+    clear_caches()
+    try:
+        for name in ("jaraco.functools", "jaraco-functools", "Jaraco_Functools"):
+            assert distribution_to_packages(name) == {"jaraco"}
+            assert distribution_to_package(name) == "jaraco"
+    finally:
+        monkeypatch.undo()
+        clear_caches()

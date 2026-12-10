@@ -1,6 +1,7 @@
 from functools import cache, lru_cache
 from importlib.metadata import distributions, packages_distributions
 from pathlib import Path
+import re
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal, overload
 
@@ -57,6 +58,11 @@ def _editable_packages(dist: Distribution) -> set[str]:
             ).is_file():
                 return {candidate}
     return set()
+
+
+def _normalize_dist(name: str) -> str:
+    """Normalize a distribution name like PEP 503 (runs of `-`, `_`, `.` are equal)."""
+    return re.sub(r"[-_.]+", "_", name).lower()
 
 
 def _normalize(name: str) -> str:
@@ -125,7 +131,7 @@ def _get_normalized_dist_pkg_map() -> Mapping[str, frozenset[str]]:
     result: dict[str, set[str]] = {}
     for pkg, dists in get_packages_distributions().items():
         for dist in dists:
-            normalized_dist = dist.lower().replace("-", "_")
+            normalized_dist = _normalize_dist(dist)
             result.setdefault(normalized_dist, set()).add(pkg)
     return MappingProxyType({dist: frozenset(pkgs) for dist, pkgs in result.items()})
 
@@ -256,6 +262,9 @@ def distribution_to_package(distribution_name: str, *, fallback: bool = False) -
 def distribution_to_packages(distribution_name: str) -> frozenset[str]:
     """Convert a distribution name to all its package names.
 
+    The name is matched normalized (PEP 503: case-insensitive, `-`, `_` and `.`
+    are equal).
+
     Args:
         distribution_name: The name of the distribution
 
@@ -270,7 +279,7 @@ def distribution_to_packages(distribution_name: str) -> frozenset[str]:
         >>> distribution_to_packages('nonexistent')
         set()
     """
-    normalized_dist = distribution_name.lower().replace("-", "_")
+    normalized_dist = _normalize_dist(distribution_name)
     normalized_map = _get_normalized_dist_pkg_map()
     return normalized_map.get(normalized_dist, frozenset())
 
