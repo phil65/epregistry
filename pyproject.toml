@@ -53,6 +53,7 @@ dev = [
   "pyreadline3",
   "pytest",
   "pytest-cov",
+  "pytest-xdist",  # CI runs the tests in parallel (-n auto)
   "python-dateutil",
 ]
 benchmark = ["pyinstrument"]
