@@ -78,7 +78,7 @@ def test_registries_stay_consistent_while_cache_is_refreshed(monkeypatch: pytest
     def read_filtered():
         assert len(filter_entry_points(group=GROUP).get(GROUP, {})) == 1
 
-    monkeypatch.setattr(ep_mod, "entry_points", fake_entry_points)
+    monkeypatch.setattr(ep_mod, "_entry_points", fake_entry_points)
     clear_entry_point_cache()
     try:
         errors = _run_concurrently(refresh, read_group, read_group, read_module, read_module)

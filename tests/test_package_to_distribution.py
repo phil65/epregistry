@@ -326,7 +326,7 @@ def test_clear_caches_also_clears_entry_points(monkeypatch: pytest.MonkeyPatch):
 
     ep = EntryPoint(name="x", value="os:getcwd", group="epregistry.test.clear")
     EntryPointRegistry("console_scripts").names()  # build the cache
-    monkeypatch.setattr(mod, "entry_points", lambda: [ep])
+    monkeypatch.setattr(mod, "_entry_points", lambda: [ep])
     clear_caches()
     try:
         assert EntryPointRegistry("epregistry.test.clear").names() == ["x"]

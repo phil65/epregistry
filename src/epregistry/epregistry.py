@@ -1,7 +1,7 @@
 """Module for managing entry points through a registry system."""
 
 from collections import defaultdict
-from importlib.metadata import entry_points
+from importlib.metadata import distributions
 import logging
 import pathlib
 import threading
@@ -33,6 +33,30 @@ _EMPTY_GROUP: Mapping[str, EntryPoint] = MappingProxyType({})
 _dist_names: dict[Distribution, str | None] = {}
 
 
+def _entry_points() -> Iterator[EntryPoint]:
+    """Yield the entry points of all distributions, skipping broken ones.
+
+    Like `importlib.metadata.entry_points()` (the first of same-named
+    distributions on sys.path wins), but a distribution whose entry_points.txt
+    can't be read or parsed is logged and skipped instead of failing the whole
+    lookup for every other distribution.
+    """
+    seen: set[str] = set()
+    for dist in distributions():
+        try:
+            # What importlib.metadata.entry_points() deduplicates by
+            key: str = getattr(dist, "_normalized_name")  # noqa: B009
+            if key in seen:
+                continue
+            seen.add(key)
+            eps = dist.entry_points
+        except Exception as e:  # noqa: BLE001
+            path = getattr(dist, "_path", dist)
+            logger.warning("Skipping entry points of distribution %s: %r", path, e)
+            continue
+        yield from eps
+
+
 def _initialize_cache() -> _EntryPointCache:
     """Read ALL entry points into a nested dictionary.
 
@@ -44,7 +68,7 @@ def _initialize_cache() -> _EntryPointCache:
             order, like `importlib.metadata` resolves distributions).
     """
     all_entry_points: defaultdict[str, dict[str, Any]] = defaultdict(dict)
-    for ep in entry_points():
+    for ep in _entry_points():
         group = all_entry_points[ep.group]
         if (existing := group.get(ep.name)) is not None:
             logger.debug(

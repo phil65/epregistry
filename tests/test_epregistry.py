@@ -165,7 +165,7 @@ def test_clear_entry_point_cache_refreshes_registries(monkeypatch: pytest.Monkey
     registry = EntryPointRegistry[Any]("epregistry.test.refresh")
     assert len(registry) == 0
     ep = EntryPoint(name="late", value="os:getcwd", group="epregistry.test.refresh")
-    monkeypatch.setattr(mod, "entry_points", lambda: [ep])
+    monkeypatch.setattr(mod, "_entry_points", lambda: [ep])
     clear_entry_point_cache()
     try:
         assert registry.names() == ["late"]
@@ -190,7 +190,7 @@ def test_cache_initialized_once_across_threads(monkeypatch: pytest.MonkeyPatch):
         time.sleep(0.05)
         return []
 
-    monkeypatch.setattr(mod, "entry_points", slow_entry_points)
+    monkeypatch.setattr(mod, "_entry_points", slow_entry_points)
     clear_entry_point_cache()
     results: list[object] = []
     try:
@@ -216,7 +216,7 @@ def test_same_name_keeps_first_entry_point(monkeypatch: pytest.MonkeyPatch):
 
     first = EntryPoint(name="dup", value="os:getcwd", group="epregistry.test.dup")
     second = EntryPoint(name="dup", value="os:getpid", group="epregistry.test.dup")
-    monkeypatch.setattr(mod, "entry_points", lambda: [first, second])
+    monkeypatch.setattr(mod, "_entry_points", lambda: [first, second])
     clear_entry_point_cache()
     try:
         assert EntryPointRegistry[Any]("epregistry.test.dup")["dup"] is first
@@ -309,7 +309,7 @@ def test_load_all_skips_failing_entry_points(
     group = "epregistry.test.load_all"
     good = EntryPoint(name="good", value="os:getcwd", group=group)
     bad = EntryPoint(name="bad", value="epregistry_no_such_module:x", group=group)
-    monkeypatch.setattr(mod, "entry_points", lambda: [good, bad])
+    monkeypatch.setattr(mod, "_entry_points", lambda: [good, bad])
     clear_entry_point_cache()
     try:
         with caplog.at_level("WARNING", logger="epregistry"):
@@ -329,7 +329,7 @@ def test_get_extension_point_dir(monkeypatch: pytest.MonkeyPatch):
 
     group = "epregistry.test.dir"
     ep = EntryPoint(name="registry", value="epregistry.epregistry", group=group)
-    monkeypatch.setattr(mod, "entry_points", lambda: [ep])
+    monkeypatch.setattr(mod, "_entry_points", lambda: [ep])
     clear_entry_point_cache()
     try:
         path = EntryPointRegistry[Any](group).get_extension_point_dir("registry")
@@ -347,7 +347,7 @@ def test_get_extension_point_dir_errors(monkeypatch: pytest.MonkeyPatch):
 
     group = "epregistry.test.dir_errors"
     ep = EntryPoint(name="func", value="epregistry.epregistry:clear_entry_point_cache", group=group)
-    monkeypatch.setattr(mod, "entry_points", lambda: [ep])
+    monkeypatch.setattr(mod, "_entry_points", lambda: [ep])
     clear_entry_point_cache()
     try:
         registry = EntryPointRegistry[Any](group)
@@ -394,3 +394,57 @@ def test_list_distributions():
 
 def test_repr():
     assert repr(EntryPointRegistry[Any](CONSOLE_SCRIPTS)) == "EntryPointRegistry('console_scripts')"
+
+
+def test_broken_entry_points_file_skips_only_that_distribution(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    """A malformed or undecodable entry_points.txt drops that distribution only.
+
+    Failed before the fix: `importlib.metadata.entry_points()` parses all files in
+    one go, so one broken distribution on sys.path made every registry, group
+    listing and search raise (TypeError / ValueError / UnicodeDecodeError).
+    """
+    from epregistry import clear_caches
+
+    group = "epregistry.test.badfile"
+    for name, content in [
+        ("noequals", b"[epregistry.test.badfile]\nnoequals\n"),
+        ("latin1", b"[epregistry.test.badfile]\nlatin1 = os:getcwd # \xe9\n"),
+        ("good", b"[epregistry.test.badfile]\ngood = os:getpid\n"),
+    ]:
+        dist = tmp_path / f"{name}-1.0.dist-info"
+        dist.mkdir()
+        (dist / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n")
+        (dist / "entry_points.txt").write_bytes(content)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    clear_caches()
+    try:
+        with caplog.at_level("WARNING", logger="epregistry"):
+            assert EntryPointRegistry[Any](group).names() == ["good"]
+        assert group in available_groups()
+        assert "noequals" in caplog.text
+        assert "latin1" in caplog.text
+    finally:
+        monkeypatch.undo()
+        clear_caches()
+
+
+def test_shadowed_distribution_entry_points_are_ignored(tmp_path, monkeypatch: pytest.MonkeyPatch):
+    """Like importlib.metadata: of two same-named distributions only the first counts."""
+    from epregistry import clear_caches
+
+    group = "epregistry.test.shadow"
+    for sub, ep in [("a", "first = os:getcwd"), ("b", "second = os:getpid")]:
+        dist = tmp_path / sub / "shadow-1.0.dist-info"
+        dist.mkdir(parents=True)
+        (dist / "METADATA").write_text("Metadata-Version: 2.1\nName: shadow\nVersion: 1.0\n")
+        (dist / "entry_points.txt").write_text(f"[{group}]\n{ep}\n")
+    monkeypatch.syspath_prepend(str(tmp_path / "b"))
+    monkeypatch.syspath_prepend(str(tmp_path / "a"))
+    clear_caches()
+    try:
+        assert EntryPointRegistry[Any](group).names() == ["first"]
+    finally:
+        monkeypatch.undo()
+        clear_caches()

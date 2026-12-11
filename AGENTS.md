@@ -15,6 +15,9 @@ helpers, and package-name <-> distribution-name conversion. It is used by other 
     (double-checked); every registry and helper shares it, the groups are
     `MappingProxyType`. `clear_entry_point_cache()` drops it (and the per-Distribution name
     cache `_dist_names` used by the search/filter helpers).
+  - `_entry_points()`: like `importlib.metadata.entry_points()` (first of same-named
+    distributions wins), but a distribution whose `entry_points.txt` can't be read or
+    parsed is logged and skipped instead of breaking every lookup. Tests patch it.
   - `_dist_metadata()` / `_dist_name()`: distribution metadata tolerant of `.dist-info`
     directories without METADATA or Name (Python 3.15 raises `MetadataNotFound` /
     `KeyError` there; the name is then `None`).
