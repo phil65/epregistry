@@ -46,13 +46,25 @@ def test_registry_length(registry: EntryPointRegistry[Callable[..., Any]]):
     assert len(registry) > 0
 
 
-def test_registry_contains(registry: EntryPointRegistry[Callable[..., Any]]):
-    """Test contains operation on registry."""
+def test_registry_contains(add_dist: Callable[[str, str], None]):
+    from importlib.metadata import EntryPoint
+
+    group = "epregistry.test.membership"
+    add_dist("plugin", f"[{group}]\ntool = os:getcwd\n")
+    registry = EntryPointRegistry(group)
+    assert "tool" in registry
     assert NONEXISTENT_NAME not in registry
-    # Get first available name and test it
-    if len(registry) > 0:
-        first_name = next(iter(registry))
-        assert first_name in registry
+    assert EntryPoint(name="tool", value="os:getcwd", group=group) in registry
+    assert EntryPoint(name="tool", value="os:getpid", group=group) not in registry
+    assert EntryPoint(name="missing", value="os:getcwd", group=group) not in registry
+
+
+@pytest.mark.parametrize("value", [None, 1])
+def test_registry_contains_unsupported_value(add_dist: Callable[[str, str], None], value: object):
+    group = "epregistry.test.membership"
+    add_dist("plugin", f"[{group}]\ntool = os:getcwd\n")
+    assert value not in EntryPointRegistry(NONEXISTENT_GROUP)
+    assert value not in EntryPointRegistry(group)
 
 
 def test_registry_names(registry: EntryPointRegistry[Callable[..., Any]]):
