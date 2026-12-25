@@ -227,10 +227,10 @@ def test_same_name_keeps_first_entry_point(monkeypatch: pytest.MonkeyPatch):
 
 @pytest.fixture
 def broken_dists(tmp_path, monkeypatch: pytest.MonkeyPatch):
-    """Put two distributions with entry points but unusable metadata on sys.path.
+    """Put distributions with entry points but unusable metadata on sys.path.
 
     `ghost` has no METADATA at all (e.g. left over from an interrupted uninstall),
-    `noname` has METADATA without a Name.
+    `noname` has METADATA without a Name, and `latin1` has undecodable METADATA.
     """
     from epregistry import clear_caches
 
@@ -241,6 +241,10 @@ def broken_dists(tmp_path, monkeypatch: pytest.MonkeyPatch):
     noname.mkdir()
     (noname / "METADATA").write_text("Metadata-Version: 2.1\nVersion: 1.0\n")
     (noname / "entry_points.txt").write_text("[epregistry.test.broken]\nnoname = os:getpid\n")
+    latin1 = tmp_path / "latin1-1.0.dist-info"
+    latin1.mkdir()
+    (latin1 / "METADATA").write_bytes(b"Name: latin1\nVersion: 1.0\nAuthor: Jos\xe9\n")
+    (latin1 / "entry_points.txt").write_text("[epregistry.test.broken]\nlatin1 = os:getpid\n")
     monkeypatch.syspath_prepend(str(tmp_path))
     clear_caches()
     yield
@@ -267,16 +271,17 @@ def test_distributions_without_metadata_are_skipped():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         registry = EntryPointRegistry[Any]("epregistry.test.broken")
-        assert sorted(registry.names()) == ["ghost", "noname"]
+        assert sorted(registry.names()) == ["ghost", "latin1", "noname"]
         assert "pytest" in list_distributions()
         assert None not in list_distributions()
         assert "epregistry.test.broken" in search_entry_points("broken")
         assert "epregistry.test.broken" not in search_entry_points("ghost", include_names=False)
         assert filter_entry_points(group="epregistry.test.broken", distribution="*") == {}
         assert "pytest" in get_packages_distributions()
-        for name in ("ghost", "noname"):
+        for name in ("ghost", "latin1", "noname"):
             metadata = registry.get_metadata(name)
             assert metadata["dist"] is None
+        assert registry.get_metadata("latin1")["version"] is None
         assert registry.get_metadata("noname")["version"] == "1.0"
 
 

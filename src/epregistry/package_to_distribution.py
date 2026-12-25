@@ -6,12 +6,12 @@ import re
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal, overload
 
-from epregistry.epregistry import _dist_metadata, clear_entry_point_cache
+from epregistry.epregistry import _dist_metadata, _read_dist_file, clear_entry_point_cache
 
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
-    from importlib.metadata import Distribution
+    from importlib.metadata import Distribution, PackagePath
 
 
 def _dist_name(dist: Distribution) -> str | None:
@@ -20,13 +20,19 @@ def _dist_name(dist: Distribution) -> str | None:
     return metadata.get("Name") if metadata is not None else None
 
 
+def _dist_files(dist: Distribution) -> Sequence[PackagePath]:
+    """Return recorded files, or an empty sequence if the file list is unreadable."""
+    return _read_dist_file(dist, "file list", lambda: dist.files) or ()
+
+
 def _top_level_names(dist: Distribution) -> set[str]:
     """Return the top-level names of a distribution like `packages_distributions()`."""
-    if declared := (dist.read_text("top_level.txt") or "").split():
-        return set(declared)
+    declared = _read_dist_file(dist, "top_level.txt", lambda: dist.read_text("top_level.txt"))
+    if declared_names := (declared or "").split():
+        return set(declared_names)
     names = {
         file.parts[0] if len(file.parts) > 1 else inspect.getmodulename(file) or str(file)
-        for file in dist.files or []
+        for file in _dist_files(dist)
     }
     return {name for name in names if "." not in name}
 
@@ -64,7 +70,7 @@ def _editable_packages(dist: Distribution) -> set[str]:
     if not name:
         return set()
     candidate = name.lower().replace("-", "_").replace(".", "_")
-    for file in dist.files or []:
+    for file in _dist_files(dist):
         if file.suffix != ".pth":
             continue
         try:
