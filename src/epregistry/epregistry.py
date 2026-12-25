@@ -4,6 +4,7 @@ from collections import defaultdict
 from importlib.metadata import distributions
 import logging
 import pathlib
+import re
 import threading
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
@@ -168,7 +169,8 @@ class ModuleEntryPointRegistry[T = Any]:
             module_with_dot = f"{self.module}."
             for group_eps in global_cache.values():
                 for ep in group_eps.values():
-                    if ep.module == self.module or ep.module.startswith(module_with_dot):
+                    module = _entry_point_module(ep)
+                    if module == self.module or (module and module.startswith(module_with_dot)):
                         result[ep.group].append(ep)
 
         return global_cache, dict(result)
@@ -380,15 +382,18 @@ class EntryPointRegistry[T = Any]:
             Dictionary with the keys "module", "attr", "dist" and "version".
 
         Raises:
-            ValueError: If the entry point is not found.
+            ValueError: If the entry point is not found or its value is invalid.
         """
         ep = self.get(name)
         if not ep:
             msg = f"No entry point named '{name}' found in group '{self.group}'"
             raise ValueError(msg)
+        if (module := _entry_point_module(ep)) is None:
+            msg = f"Entry point '{name}' in group '{self.group}' has an invalid value: {ep.value!r}"
+            raise ValueError(msg)
         metadata = _dist_metadata(ep.dist) if ep.dist else None
         return {
-            "module": ep.module,
+            "module": module,
             "attr": ep.attr,
             "dist": metadata.get("Name") if metadata is not None else None,
             "version": metadata.get("Version") if metadata is not None else None,
@@ -418,6 +423,18 @@ class EntryPointRegistry[T = Any]:
             )
             raise TypeError(msg)
         return pathlib.Path(file_path).resolve().parent
+
+
+def _entry_point_module(ep: EntryPoint) -> str | None:
+    """Return the module of an entry point, None if its value is invalid.
+
+    Several build backends accept values like `my-cli:main`. Python 3.14 only
+    checks them here (an assertion), 3.15 already when the entry points are read.
+    """
+    try:
+        return ep.module
+    except AssertionError, AttributeError:  # AttributeError with `python -O`
+        return None
 
 
 def _dist_metadata(dist: Distribution) -> PackageMetadata | None:
@@ -451,6 +468,14 @@ def _dist_name(ep: EntryPoint) -> str | None:
         return name
 
 
+def _normalize_dist_name(name: str) -> str:
+    """Normalize a distribution name (or a part or pattern) like PEP 503.
+
+    `[...]` sets of a pattern are left alone.
+    """
+    return re.sub(r"(\[!?\]?[^]]*\])|[-_.]+", lambda m: m[1] or "-", name.lower())
+
+
 def available_groups() -> list[str]:
     """Get a list of all available entry point groups.
 
@@ -469,7 +494,8 @@ def filter_entry_points(
 
     Args:
         group: Optional group name to filter by
-        distribution: Optional distribution name to filter by
+        distribution: Optional distribution name to filter by, with the same wildcards.
+            `-`, `_` and `.` are equal, like for pip.
         name_pattern: Optional string pattern to match against entry point names
             (supports simple wildcards: * and ?)
 
@@ -494,7 +520,11 @@ def filter_entry_points(
         for ep_name, ep in group_eps.items():
             # Filter by distribution if specified
             if distribution and not (
-                (name := _dist_name(ep)) and match_pattern(name, distribution)
+                (name := _dist_name(ep))
+                and (
+                    match_pattern(name, distribution)
+                    or match_pattern(_normalize_dist_name(name), _normalize_dist_name(distribution))
+                )
             ):
                 continue
 
@@ -522,7 +552,8 @@ def search_entry_points(
         query: Search string to match against entry points
         include_groups: Whether to search in group names
         include_names: Whether to search in entry point names
-        include_distributions: Whether to search in distribution names
+        include_distributions: Whether to search in distribution names (`-`, `_` and `.`
+            are equal)
 
     Returns:
         Dictionary of matching entry points
@@ -545,7 +576,11 @@ def search_entry_points(
                 matches = True
 
             # Check distribution name
-            if include_distributions and (name := _dist_name(ep)) and query in name.lower():
+            if (
+                include_distributions
+                and (name := _dist_name(ep))
+                and _normalize_dist_name(query) in _normalize_dist_name(name)
+            ):
                 matches = True
 
             if matches or group_matches:
