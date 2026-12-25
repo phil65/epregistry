@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Mapping
+    from collections.abc import Callable, Iterable, Iterator, Mapping
     from importlib.metadata import Distribution, EntryPoint, PackageMetadata
 
 
@@ -203,8 +203,9 @@ class ModuleEntryPointRegistry[T = Any]:
 
         Returns:
             List of loaded entry points.
+            Any entry points that fail to load will not be included in the result.
         """
-        return [ep.load() for ep in self.get_group(group)]
+        return list(_load_entry_points(self.get_group(group)).values())
 
     def __iter__(self) -> Iterator[tuple[str, list[EntryPoint]]]:
         """Iterate over groups and their entry points."""
@@ -223,8 +224,13 @@ class ModuleEntryPointRegistry[T = Any]:
         return {group: list(eps) for group, eps in self.cache.items()}
 
     def load_all(self) -> dict[str, list[T]]:
-        """Load all entry points, organized by group."""
-        return {group: [ep.load() for ep in eps] for group, eps in self.cache.items()}
+        """Load all entry points, organized by group.
+
+        Returns:
+            Dictionary mapping group names to lists of loaded entry points.
+            Any entry points that fail to load will not be included in the result.
+        """
+        return {group: self.load_group(group) for group in self.cache}
 
 
 class EntryPointRegistry[T = Any]:
@@ -361,14 +367,7 @@ class EntryPointRegistry[T = Any]:
             Dictionary mapping entry point names to loaded entry points.
             Any entry points that fail to load will not be included in the result.
         """
-        result: dict[str, Any] = {}
-        for name, ep in self.get_all().items():
-            try:
-                loaded = ep.load()
-                result[name] = loaded
-            except Exception as e:  # noqa: BLE001
-                msg = "Failed to load entry point %r from group %r: %s"
-                logger.warning(msg, name, self.group, str(e))
+        result: dict[str, Any] = _load_entry_points(self.cache.values())
         logger.debug("Available entry points: %s", sorted(result))
         return result
 
@@ -423,6 +422,18 @@ class EntryPointRegistry[T = Any]:
             )
             raise TypeError(msg)
         return pathlib.Path(file_path).resolve().parent
+
+
+def _load_entry_points(entry_points: Iterable[EntryPoint]) -> dict[str, Any]:
+    """Load entry points of one group by name, leaving out the ones that fail."""
+    result: dict[str, Any] = {}
+    for ep in entry_points:
+        try:
+            result[ep.name] = ep.load()
+        except Exception as e:  # noqa: BLE001
+            msg = "Failed to load entry point %r from group %r: %s"
+            logger.warning(msg, ep.name, ep.group, str(e))
+    return result
 
 
 def _entry_point_module(ep: EntryPoint) -> str | None:

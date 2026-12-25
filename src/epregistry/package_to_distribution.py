@@ -14,6 +14,10 @@ if TYPE_CHECKING:
     from importlib.metadata import Distribution, PackagePath
 
 
+# Module of an editable install made with the `editables` library
+_EDITABLE_HELPER = "_editable_impl_"
+
+
 def _dist_name(dist: Distribution) -> str | None:
     """Return the Name of a distribution, None if it has no metadata or no Name."""
     metadata = _dist_metadata(dist)
@@ -30,11 +34,38 @@ def _top_level_names(dist: Distribution) -> set[str]:
     declared = _read_dist_file(dist, "top_level.txt", lambda: dist.read_text("top_level.txt"))
     if declared_names := (declared or "").split():
         return set(declared_names)
-    names = {
-        file.parts[0] if len(file.parts) > 1 else inspect.getmodulename(file) or str(file)
-        for file in _dist_files(dist)
-    }
+    names: set[str] = set()
+    for file in _dist_files(dist):
+        name = file.parts[0] if len(file.parts) > 1 else inspect.getmodulename(file) or str(file)
+        if name.startswith(_EDITABLE_HELPER):
+            names |= _mapped_packages(file)
+        else:
+            names.add(name)
     return {name for name in names if "." not in name}
+
+
+def _mapped_packages(helper: PackagePath) -> set[str]:
+    """Return the top-level packages an `_editable_impl_<name>.py` makes importable.
+
+    Build backends that use the `editables` library (hatchling with `dev-mode-exact`,
+    pdm-backend with `editable-backend = "editables"`) install this module instead of the
+    package, with lines like `F.map_module('foo.bar', '/path/to/foo/bar/__init__.py')`.
+    """
+    try:
+        content = helper.read_text(encoding="utf-8")
+    except OSError, UnicodeDecodeError:
+        return set()
+    return set(re.findall(r"^F\.map_module\(['\"](\w+)", content, re.MULTILINE))
+
+
+def _add_dist(mapping: dict[str, list[str]], package: str, name: str) -> None:
+    """Add a distribution to a package, once.
+
+    A distribution can be found twice: a setuptools editable install with a src layout has
+    a `.dist-info` in site-packages and an `.egg-info` in the source folder.
+    """
+    if name not in (dists := mapping.setdefault(package, [])):
+        dists.append(name)
 
 
 def _packages_distributions() -> dict[str, list[str]]:
@@ -47,7 +78,7 @@ def _packages_distributions() -> dict[str, list[str]]:
     for dist in distributions():
         if name := _dist_name(dist):
             for pkg in _top_level_names(dist):
-                result.setdefault(pkg, []).append(name)
+                _add_dist(result, pkg, name)
     return result
 
 
@@ -130,7 +161,7 @@ def get_packages_distributions() -> Mapping[str, Sequence[str]]:
         if not name or name in known:
             continue
         for pkg in _editable_packages(dist):
-            mapping.setdefault(pkg, []).append(name)
+            _add_dist(mapping, pkg, name)
     return MappingProxyType({pkg: tuple(dists) for pkg, dists in mapping.items()})
 
 

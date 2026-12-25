@@ -31,6 +31,8 @@ helpers, and package-name <-> distribution-name conversion. It is used by other 
     given module or starts with `"<module>."` (all of them for `module=None`), grouped by
     group. Per-instance view stored with its source cache in one attribute (`_view`), rebuilt
     when the global cache was refreshed; `get_all`/`get_group` return copies.
+  - `_load_entry_points()`: used by `load_all`/`load_group` of both; entry points that fail
+    to load are logged and left out.
   - Free functions: `available_groups`, `filter_entry_points` (fnmatch wildcards,
     case-insensitive), `search_entry_points` (substring; both compare distribution names
     normalized like PEP 503), `list_distributions`,
@@ -110,9 +112,10 @@ uv run duty version patch            # bump version, commit and tag (owner only)
   pytest-xdist (one process per worker).
 - `get_extension_point_dir()` only works for loaded objects with a `__file__` (modules);
   it asserts otherwise.
-- Editable-install detection only covers the case where the normalized distribution name is
-  a package/module in a directory listed in the distribution's `.pth` file. Editables whose
-  import name differs from the distribution name still return `None` (use `fallback=True`).
+- Editable-install detection with `.pth` files only covers the case where the normalized
+  distribution name is a package/module in a directory listed there. Editables whose import
+  name differs from the distribution name still return `None` (use `fallback=True`). Installs
+  made with the `editables` library list their packages (`_mapped_packages()`).
 - pytest >= 9: pytest's console scripts point to `_pytest.config`, not `pytest`.
 - `uv.lock` is gitignored. The docs group pulls in a large dependency tree (mknodes).
 - Template v2.18: pytest runs in the pre-push hook, not on commit (`prek install` sets
