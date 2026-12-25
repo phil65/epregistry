@@ -471,3 +471,30 @@ def test_private_module_does_not_replace_a_package(add_dist, order: str):
     for query in ("Epr_Bar", "epr_bar", "EPR-BAR"):
         assert package_to_distribution(query) == "public"
     assert package_to_distribution("_EPR_bar") == "private"
+
+
+def test_editables_helper_is_not_the_package(add_dist, tmp_path):
+    """Failed before the fix: the package of `epr-tool` was `_editable_impl_epr_tool`."""
+    helper = "_editable_impl_epr_tool"
+    (tmp_path / f"{helper}.pth").write_text(f"import {helper}")
+    (tmp_path / f"{helper}.py").write_text(
+        "from editables.redirector import RedirectingFinder as F\n"
+        "F.install()\n"
+        "F.map_module('epr_box', '/src/epr_box/__init__.py')\n"
+        "F.map_module('epr_space.part', '/src/epr_space/part/__init__.py')"
+    )
+    (tmp_path / "__pycache__").mkdir()  # pip compiles the helper and records it
+    (tmp_path / "__pycache__" / f"{helper}.cpython-314.pyc").touch()
+    record = f"{helper}.pth,,\n{helper}.py,,\n__pycache__/{helper}.cpython-314.pyc,,\n"
+    add_dist("epr_tool-1.0.dist-info", "epr-tool", RECORD=record)
+    assert distribution_to_package("epr-tool") == "epr_box"
+    assert distribution_to_packages("epr-tool") >= {"epr_box", "epr_space"}
+    assert package_to_distribution("epr_box") == "epr-tool"
+    assert package_to_distribution(helper) is None
+
+
+def test_unreadable_editables_helper_is_not_the_package(add_dist, tmp_path):
+    (tmp_path / "_editable_impl_epr_tool.py").write_bytes(b"# \xe9")
+    add_dist("epr_tool-1.0.dist-info", "epr-tool", RECORD="_editable_impl_epr_tool.py,,\n")
+    assert distribution_to_package("epr-tool") is None
+    assert distribution_to_package("epr-tool", fallback=True) == "epr_tool"

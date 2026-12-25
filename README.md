@@ -251,7 +251,9 @@ pkg_name = distribution_to_package("some-dist", fallback=True)  # 'some_dist'
 ```
 
 Editable installs that only ship a `.pth` file (e.g. built with `uv_build`) are resolved
-when the normalized distribution name is importable from the path in that `.pth` file.
+when the normalized distribution name is importable from the path in that `.pth` file. Those made with the `editables` library
+(hatchling with `dev-mode-exact`, pdm-backend with `editable-backend = "editables"`) name
+their packages in a helper module, which is read.
 
 ## Integration with Package Management
 

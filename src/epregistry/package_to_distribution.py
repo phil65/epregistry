@@ -14,6 +14,10 @@ if TYPE_CHECKING:
     from importlib.metadata import Distribution, PackagePath
 
 
+# Module of an editable install made with the `editables` library
+_EDITABLE_HELPER = "_editable_impl_"
+
+
 def _dist_name(dist: Distribution) -> str | None:
     """Return the Name of a distribution, None if it has no metadata or no Name."""
     metadata = _dist_metadata(dist)
@@ -30,11 +34,28 @@ def _top_level_names(dist: Distribution) -> set[str]:
     declared = _read_dist_file(dist, "top_level.txt", lambda: dist.read_text("top_level.txt"))
     if declared_names := (declared or "").split():
         return set(declared_names)
-    names = {
-        file.parts[0] if len(file.parts) > 1 else inspect.getmodulename(file) or str(file)
-        for file in _dist_files(dist)
-    }
+    names: set[str] = set()
+    for file in _dist_files(dist):
+        name = file.parts[0] if len(file.parts) > 1 else inspect.getmodulename(file) or str(file)
+        if name.startswith(_EDITABLE_HELPER):
+            names |= _mapped_packages(file)
+        else:
+            names.add(name)
     return {name for name in names if "." not in name}
+
+
+def _mapped_packages(helper: PackagePath) -> set[str]:
+    """Return the top-level packages an `_editable_impl_<name>.py` makes importable.
+
+    Build backends that use the `editables` library (hatchling with `dev-mode-exact`,
+    pdm-backend with `editable-backend = "editables"`) install this module instead of the
+    package, with lines like `F.map_module('foo.bar', '/path/to/foo/bar/__init__.py')`.
+    """
+    try:
+        content = helper.read_text(encoding="utf-8")
+    except OSError, UnicodeDecodeError:
+        return set()
+    return set(re.findall(r"^F\.map_module\(['\"](\w+)", content, re.MULTILINE))
 
 
 def _packages_distributions() -> dict[str, list[str]]:
