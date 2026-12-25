@@ -1,5 +1,6 @@
 from functools import cache, lru_cache
-from importlib.metadata import distributions, packages_distributions
+from importlib.metadata import distributions
+import inspect
 from pathlib import Path
 import re
 from types import MappingProxyType
@@ -17,6 +18,31 @@ def _dist_name(dist: Distribution) -> str | None:
     """Return the Name of a distribution, None if it has no metadata or no Name."""
     metadata = _dist_metadata(dist)
     return metadata.get("Name") if metadata is not None else None
+
+
+def _top_level_names(dist: Distribution) -> set[str]:
+    """Return the top-level names of a distribution like `packages_distributions()`."""
+    if declared := (dist.read_text("top_level.txt") or "").split():
+        return set(declared)
+    names = {
+        file.parts[0] if len(file.parts) > 1 else inspect.getmodulename(file) or str(file)
+        for file in dist.files or []
+    }
+    return {name for name in names if "." not in name}
+
+
+def _packages_distributions() -> dict[str, list[str]]:
+    """Like `importlib.metadata.packages_distributions()`, skipping broken distributions.
+
+    For a distribution without metadata (e.g. left over from an interrupted uninstall)
+    the original has the name None on Python 3.14 and raises on 3.15.
+    """
+    result: dict[str, list[str]] = {}
+    for dist in distributions():
+        if name := _dist_name(dist):
+            for pkg in _top_level_names(dist):
+                result.setdefault(pkg, []).append(name)
+    return result
 
 
 def _editable_packages(dist: Distribution) -> set[str]:
@@ -86,12 +112,12 @@ def _primary_package(distribution_name: str, packages: Iterable[str]) -> str | N
 
 @cache
 def get_packages_distributions() -> Mapping[str, Sequence[str]]:
-    """Cached call for packages_distributions (read-only).
+    """Cached mapping of top-level packages to their distributions (read-only).
 
-    Extends the stdlib mapping with packages of .pth-based editable installs
-    which `packages_distributions()` does not report.
+    Like `importlib.metadata.packages_distributions()`, but without distributions
+    that have no name, and with packages of .pth-based editable installs.
     """
-    mapping = {pkg: list(dists) for pkg, dists in packages_distributions().items()}
+    mapping = {pkg: list(dists) for pkg, dists in _packages_distributions().items()}
     known = {dist for dists in mapping.values() for dist in dists}
     for dist in distributions():
         name = _dist_name(dist)
@@ -109,15 +135,13 @@ def _get_normalized_pkg_dist_map() -> dict[str, str]:
     Returns:
         A dictionary mapping normalized package names to their distribution names.
     """
-    result: dict[str, str] = {}
-    for pkg, dists in get_packages_distributions().items():
-        # Handle both prefixed and unprefixed package names
-        normalized_pkg = pkg.lower().replace("-", "_")
-        # Remove leading underscore if present for mapping
-        clean_pkg = normalized_pkg.lstrip("_")
-        result[normalized_pkg] = dists[0]  # Keep original mapping
-        if clean_pkg != normalized_pkg:
-            result[clean_pkg] = dists[0]  # Add mapping without underscore
+    result = {
+        pkg.lower().replace("-", "_"): dists[0]
+        for pkg, dists in get_packages_distributions().items()
+    }
+    # Names without leading underscore must not replace another package's real name
+    for pkg, dist in list(result.items()):
+        result.setdefault(pkg.lstrip("_"), dist)
     return result
 
 

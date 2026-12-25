@@ -285,7 +285,7 @@ def test_distribution_to_packages_keeps_real_names(monkeypatch: pytest.MonkeyPat
     import sys
 
     mod = sys.modules["epregistry.package_to_distribution"]
-    monkeypatch.setattr(mod, "packages_distributions", lambda: {"_private_pkg": ["private-pkg"]})
+    monkeypatch.setattr(mod, "_packages_distributions", lambda: {"_private_pkg": ["private-pkg"]})
     monkeypatch.setattr(mod, "distributions", list)
     clear_caches()
     try:
@@ -346,7 +346,7 @@ def test_lookup_during_clear_caches_gets_fresh_data(monkeypatch: pytest.MonkeyPa
 
     mod = sys.modules["epregistry.package_to_distribution"]
     installed = {"oldpkg": ["old-dist"]}
-    monkeypatch.setattr(mod, "packages_distributions", lambda: installed)
+    monkeypatch.setattr(mod, "_packages_distributions", lambda: installed)
     monkeypatch.setattr(mod, "distributions", list)
     clear_caches()
     try:
@@ -375,7 +375,7 @@ def test_distribution_to_packages_dotted_distribution_name(monkeypatch: pytest.M
     import sys
 
     mod = sys.modules["epregistry.package_to_distribution"]
-    monkeypatch.setattr(mod, "packages_distributions", lambda: {"jaraco": ["jaraco.functools"]})
+    monkeypatch.setattr(mod, "_packages_distributions", lambda: {"jaraco": ["jaraco.functools"]})
     monkeypatch.setattr(mod, "distributions", list)
     clear_caches()
     try:
@@ -393,3 +393,59 @@ def test_distribution_to_package_fallback():
     )
     assert distribution_to_package("Some-Unknown-Dist", fallback=True) == "some_unknown_dist"
     assert distribution_to_package(KNOWN_DISTRIBUTION, fallback=True) == KNOWN_PACKAGE
+
+
+@pytest.fixture
+def add_dist(tmp_path, monkeypatch: pytest.MonkeyPatch):
+    """Return a function that puts a distribution on sys.path (without a name: no METADATA)."""
+
+    def add(directory: str, name: str | None, **files: str) -> None:
+        info = tmp_path / directory
+        info.mkdir()
+        if name:
+            files["METADATA"] = f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n"
+        for file, content in files.items():
+            (info / file).write_text(content)
+        clear_caches()
+
+    monkeypatch.syspath_prepend(str(tmp_path))
+    yield add
+    monkeypatch.undo()
+    clear_caches()
+
+
+def test_distributions_without_metadata_dont_break_the_conversion(add_dist, tmp_path):
+    """Failed before the fix: TypeError on 3.14, MetadataNotFound on 3.15."""
+    from epregistry import package_to_distributions
+
+    add_dist("ghost-1.0.dist-info", None, **{"top_level.txt": "ghost\n"})
+    (tmp_path / "phantom.py").touch()
+    add_dist("phantom-1.0.dist-info", None, RECORD="phantom.py,,\n")
+    assert distribution_to_package(KNOWN_DISTRIBUTION) == KNOWN_PACKAGE
+    assert package_to_distribution(KNOWN_PACKAGE) == KNOWN_DISTRIBUTION
+    assert distribution_to_package("ghost", fallback=True) == "ghost"
+    for name in ("ghost", "phantom"):
+        assert package_to_distributions(name) is None
+
+
+def test_packages_distributions_equals_the_stdlib():
+    from importlib.metadata import packages_distributions
+
+    from epregistry.package_to_distribution import _packages_distributions
+
+    expected = {pkg: set(dists) for pkg, dists in packages_distributions().items()}
+    assert {pkg: set(dists) for pkg, dists in _packages_distributions().items()} == expected
+
+
+@pytest.mark.parametrize("order", ["ab", "ba"])
+def test_private_module_does_not_replace_a_package(add_dist, order: str):
+    """Failed before the fix if the distribution with `_epr_bar` was found last."""
+    files = {
+        order[0]: ("public", "Epr_Bar"),
+        order[1]: ("private", "_epr_bar"),
+    }
+    for prefix, (name, package) in files.items():
+        add_dist(f"{prefix}-1.0.dist-info", name, **{"top_level.txt": f"{package}\n"})
+    for query in ("Epr_Bar", "epr_bar", "EPR-BAR"):
+        assert package_to_distribution(query) == "public"
+    assert package_to_distribution("_EPR_bar") == "private"

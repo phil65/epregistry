@@ -31,8 +31,10 @@ helpers, and package-name <-> distribution-name conversion. It is used by other 
   - Free functions: `available_groups`, `filter_entry_points` (fnmatch wildcards,
     case-insensitive), `search_entry_points` (substring), `list_distributions`,
     `get_all_entry_points`.
-- `src/epregistry/package_to_distribution.py`: name conversion on top of
-  `importlib.metadata.packages_distributions()`.
+- `src/epregistry/package_to_distribution.py`: name conversion.
+  - `_packages_distributions()`: like `importlib.metadata.packages_distributions()`, but
+    skips distributions without a name (the original has the name `None` for them on 3.14
+    and raises on 3.15). Tests patch it.
   - `get_packages_distributions()` (cached) also adds packages of `.pth`-based editable
     installs (uv_build editables only ship a `.pth` file) via `_editable_packages()`.
   - Normalized lookup maps (`_get_normalized_pkg_dist_map`, `_get_normalized_dist_pkg_map`)
@@ -99,8 +101,8 @@ uv run duty version patch            # bump version, commit and tag (owner only)
 - The module-level caches must stay safe on free-threaded Python (CI runs a 3.14t job,
   allowed to fail): build shared state under a lock or publish it in one assignment, hand
   out read-only objects or copies. `tests/test_threading.py` stresses this.
-- Tests mutate the process-wide caches (monkeypatched `entry_points` /
-  `packages_distributions`) and must clear them in `finally`; CI runs them with
+- Tests mutate the process-wide caches (monkeypatched `_entry_points` /
+  `_packages_distributions`) and must clear them in `finally`; CI runs them with
   pytest-xdist (one process per worker).
 - `get_extension_point_dir()` only works for loaded objects with a `__file__` (modules);
   it asserts otherwise.
