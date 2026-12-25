@@ -58,6 +58,16 @@ def _mapped_packages(helper: PackagePath) -> set[str]:
     return set(re.findall(r"^F\.map_module\(['\"](\w+)", content, re.MULTILINE))
 
 
+def _add_dist(mapping: dict[str, list[str]], package: str, name: str) -> None:
+    """Add a distribution to a package, once.
+
+    A distribution can be found twice: a setuptools editable install with a src layout has
+    a `.dist-info` in site-packages and an `.egg-info` in the source folder.
+    """
+    if name not in (dists := mapping.setdefault(package, [])):
+        dists.append(name)
+
+
 def _packages_distributions() -> dict[str, list[str]]:
     """Like `importlib.metadata.packages_distributions()`, skipping broken distributions.
 
@@ -68,7 +78,7 @@ def _packages_distributions() -> dict[str, list[str]]:
     for dist in distributions():
         if name := _dist_name(dist):
             for pkg in _top_level_names(dist):
-                result.setdefault(pkg, []).append(name)
+                _add_dist(result, pkg, name)
     return result
 
 
@@ -151,7 +161,7 @@ def get_packages_distributions() -> Mapping[str, Sequence[str]]:
         if not name or name in known:
             continue
         for pkg in _editable_packages(dist):
-            mapping.setdefault(pkg, []).append(name)
+            _add_dist(mapping, pkg, name)
     return MappingProxyType({pkg: tuple(dists) for pkg, dists in mapping.items()})
 
 

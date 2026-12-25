@@ -498,3 +498,20 @@ def test_unreadable_editables_helper_is_not_the_package(add_dist, tmp_path):
     add_dist("epr_tool-1.0.dist-info", "epr-tool", RECORD="_editable_impl_epr_tool.py,,\n")
     assert distribution_to_package("epr-tool") is None
     assert distribution_to_package("epr-tool", fallback=True) == "epr_tool"
+
+
+def test_distributions_are_listed_once(add_dist, tmp_path):
+    """Failed before the fix: each distribution twice."""
+    from epregistry import package_to_distributions
+
+    # setuptools, editable: .dist-info in site-packages, .egg-info in src/
+    add_dist("epr_tool-1.0.dist-info", "epr-tool", **{"top_level.txt": "epr_tool\n"})
+    metadata = "Metadata-Version: 2.1\nName: epr-tool\nVersion: 1.0\n"
+    add_dist("epr_tool.egg-info", None, **{"top_level.txt": "epr_tool\n", "PKG-INFO": metadata})
+    # The same for a package that is only found through a .pth file
+    (tmp_path / "epr_flat.py").touch()
+    (tmp_path / "epr_flat.pth").write_text(".")
+    for version in ("1.0", "1.1"):
+        add_dist(f"epr_flat-{version}.dist-info", "epr-flat", RECORD="epr_flat.pth,,\n")
+    assert package_to_distributions("epr_tool") == ["epr-tool"]
+    assert package_to_distributions("epr_flat") == ["epr-flat"]
