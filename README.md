@@ -149,6 +149,9 @@ all_eps = registry.get_all()  # dict[str, list[EntryPoint]]
 loaded_eps = registry.load_all()  # dict[str, list[T]]
 ```
 
+The `load_all()` methods and `load_group()` log and leave out entry points that can't be
+loaded, e.g. because an optional dependency is missing.
+
 ### Common Operations
 
 ```python

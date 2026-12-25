@@ -208,3 +208,30 @@ def test_module_prefix_does_not_match_other_modules():
     """`_pytest` matches `_pytest.config`, not a module that only starts with it."""
     registry = ModuleEntryPointRegistry[Any]("_pyt")
     assert len(registry) == 0
+
+
+def test_load_skips_failing_entry_points(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    """Like `EntryPointRegistry.load_all()`. Failed before the fix: ModuleNotFoundError."""
+    from importlib.metadata import EntryPoint
+    import os
+
+    from epregistry import epregistry as mod
+    from epregistry.epregistry import clear_entry_point_cache
+
+    group = "epregistry.test.loading"
+    entry_points = [
+        EntryPoint("extra", "os.missing_module:run", group),
+        EntryPoint("cwd", "os:getcwd", group),
+    ]
+    monkeypatch.setattr(mod, "_entry_points", lambda: entry_points)
+    clear_entry_point_cache()
+    try:
+        registry = ModuleEntryPointRegistry[Any]("os")
+        assert registry.load_group(group) == [os.getcwd]
+        assert registry.load_all() == {group: [os.getcwd]}
+        assert "extra" in caplog.text
+    finally:
+        monkeypatch.undo()
+        clear_entry_point_cache()

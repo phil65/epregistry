@@ -31,6 +31,8 @@ helpers, and package-name <-> distribution-name conversion. It is used by other 
     given module or starts with `"<module>."` (all of them for `module=None`), grouped by
     group. Per-instance view stored with its source cache in one attribute (`_view`), rebuilt
     when the global cache was refreshed; `get_all`/`get_group` return copies.
+  - `_load_entry_points()`: used by `load_all`/`load_group` of both; entry points that fail
+    to load are logged and left out.
   - Free functions: `available_groups`, `filter_entry_points` (fnmatch wildcards,
     case-insensitive), `search_entry_points` (substring; both compare distribution names
     normalized like PEP 503), `list_distributions`,
