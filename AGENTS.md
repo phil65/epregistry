@@ -21,6 +21,9 @@ helpers, and package-name <-> distribution-name conversion. It is used by other 
   - `_dist_metadata()` / `_dist_name()`: distribution metadata tolerant of `.dist-info`
     directories without METADATA or Name (Python 3.15 raises `MetadataNotFound` /
     `KeyError` there; the name is then `None`).
+  - `_entry_point_module()`: `ep.module`, or `None` for an invalid value like
+    `my-cli:main` (3.14 raises `AssertionError` for it, 3.16 `ValueError`, 3.15 skips the
+    distribution).
   - `EntryPointRegistry[T]`: view on one group (`get`, `load`, `__getitem__`, `names`,
     `get_all`, `load_all`, `get_metadata`, `get_extension_point_dir`). Looks the group up
     on each access (an unknown group is empty and never added); `get_all()` returns a copy.
@@ -29,7 +32,8 @@ helpers, and package-name <-> distribution-name conversion. It is used by other 
     group. Per-instance view stored with its source cache in one attribute (`_view`), rebuilt
     when the global cache was refreshed; `get_all`/`get_group` return copies.
   - Free functions: `available_groups`, `filter_entry_points` (fnmatch wildcards,
-    case-insensitive), `search_entry_points` (substring), `list_distributions`,
+    case-insensitive), `search_entry_points` (substring; both compare distribution names
+    normalized like PEP 503), `list_distributions`,
     `get_all_entry_points`.
 - `src/epregistry/package_to_distribution.py`: name conversion on top of
   `importlib.metadata.packages_distributions()`.

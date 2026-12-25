@@ -448,3 +448,75 @@ def test_shadowed_distribution_entry_points_are_ignored(tmp_path, monkeypatch: p
     finally:
         monkeypatch.undo()
         clear_caches()
+
+
+@pytest.fixture
+def add_dist(tmp_path, monkeypatch: pytest.MonkeyPatch):
+    """Return a function that puts a distribution with entry points on sys.path."""
+    from epregistry import clear_caches
+
+    def add(name: str, entry_points: str) -> None:
+        info = tmp_path / f"{name}-1.0.dist-info"
+        info.mkdir()
+        (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n")
+        (info / "entry_points.txt").write_text(entry_points)
+        clear_caches()
+
+    monkeypatch.syspath_prepend(str(tmp_path))
+    yield add
+    monkeypatch.undo()
+    clear_caches()
+
+
+def test_invalid_entry_point_value(add_dist: Callable[[str, str], None]):
+    """An invalid module name in one distribution doesn't break the others.
+
+    Failed before the fix on 3.14 with a bare AssertionError.
+    """
+    from epregistry import ModuleEntryPointRegistry
+
+    add_dist("my_cli", "[console_scripts]\nmy-cli = my-cli:main\n")
+    add_dist("other", "[console_scripts]\nother = my.other:main\n")
+    assert [ep.name for ep in ModuleEntryPointRegistry("my").get_group("console_scripts")] == [
+        "other"
+    ]
+    # 3.15 skips the whole distribution
+    error = "has an invalid value: 'my-cli:main'|No entry point named 'my-cli'"
+    with pytest.raises(ValueError, match=error):
+        EntryPointRegistry[Any]("console_scripts").get_metadata("my-cli")
+
+
+@pytest.mark.parametrize(
+    ("distribution", "found"),
+    [
+        ("my_plug.extra", True),
+        ("my-plug-extra", True),
+        ("My.Plug--Extra", True),
+        ("my-plug*", True),
+        ("*plug-?xtra", True),
+        ("my[_]plug.extra", True),
+        ("my[-_]plug-extra", True),
+        ("myplug-extra", False),
+        ("my-plug", False),
+    ],
+)
+def test_filter_by_distribution_ignores_separators(
+    add_dist: Callable[[str, str], None], distribution: str, found: bool
+):
+    from epregistry import filter_entry_points
+
+    add_dist("my_plug.extra", "[epregistry.test.names]\nx = os:getcwd\n")
+    result = filter_entry_points(distribution=distribution)
+    assert ("epregistry.test.names" in result) is found
+
+
+@pytest.mark.parametrize("query", ["my-plug", "my_plug", "Plug-extra", "plug.extra", "-plug"])
+def test_search_in_distributions_ignores_separators(
+    add_dist: Callable[[str, str], None], query: str
+):
+    from epregistry import search_entry_points
+
+    add_dist("my_plug.extra", "[epregistry.test.names]\nsome_name = os:getcwd\n")
+    assert "epregistry.test.names" in search_entry_points(query)
+    # other names are compared as they are
+    assert "epregistry.test.names" not in search_entry_points("some-name")
