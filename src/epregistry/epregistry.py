@@ -429,11 +429,12 @@ def _entry_point_module(ep: EntryPoint) -> str | None:
     """Return the module of an entry point, None if its value is invalid.
 
     Several build backends accept values like `my-cli:main`. Python 3.14 only
-    checks them here (an assertion), 3.15 already when the entry points are read.
+    checks them here (an assertion), 3.15 already when the entry points are read,
+    3.16 here again (a ValueError).
     """
     try:
         return ep.module
-    except AssertionError, AttributeError:  # AttributeError with `python -O`
+    except AssertionError, AttributeError, ValueError:  # AttributeError with `python -O`
         return None
 
 

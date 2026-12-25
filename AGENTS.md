@@ -22,7 +22,8 @@ helpers, and package-name <-> distribution-name conversion. It is used by other 
     directories without METADATA or Name (Python 3.15 raises `MetadataNotFound` /
     `KeyError` there; the name is then `None`).
   - `_entry_point_module()`: `ep.module`, or `None` for an invalid value like
-    `my-cli:main` (3.14 raises `AssertionError` for it, 3.15 skips the distribution).
+    `my-cli:main` (3.14 raises `AssertionError` for it, 3.16 `ValueError`, 3.15 skips the
+    distribution).
   - `EntryPointRegistry[T]`: view on one group (`get`, `load`, `__getitem__`, `names`,
     `get_all`, `load_all`, `get_metadata`, `get_extension_point_dir`). Looks the group up
     on each access (an unknown group is empty and never added); `get_all()` returns a copy.
