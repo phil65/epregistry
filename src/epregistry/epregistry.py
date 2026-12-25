@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping
+    from collections.abc import Callable, Iterator, Mapping
     from importlib.metadata import Distribution, EntryPoint, PackageMetadata
 
 
@@ -438,17 +438,24 @@ def _entry_point_module(ep: EntryPoint) -> str | None:
         return None
 
 
+def _read_dist_file[T](dist: Distribution, filename: str, read: Callable[[], T]) -> T | None:
+    """Read distribution data without letting one broken installation stop discovery."""
+    try:
+        return read()
+    except Exception as e:  # noqa: BLE001
+        path = getattr(dist, "_path", dist)
+        logger.warning("Cannot read %s of distribution %s: %s", filename, path, e)
+        return None
+
+
 def _dist_metadata(dist: Distribution) -> PackageMetadata | None:
-    """Return the metadata of a distribution, None if it has no metadata file.
+    """Return the metadata of a distribution, None if it cannot be read.
 
     A `.dist-info` directory without METADATA (e.g. left over from an interrupted
     uninstall) still provides entry points. Python 3.15 raises `MetadataNotFound`
     (a `FileNotFoundError`) for it, 3.14 returns empty metadata.
     """
-    try:
-        return dist.metadata
-    except FileNotFoundError:
-        return None
+    return _read_dist_file(dist, "METADATA", lambda: dist.metadata)
 
 
 def _dist_name(ep: EntryPoint) -> str | None:

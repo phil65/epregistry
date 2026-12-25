@@ -428,6 +428,28 @@ def test_distributions_without_metadata_dont_break_the_conversion(add_dist, tmp_
         assert package_to_distributions(name) is None
 
 
+@pytest.mark.parametrize(
+    ("filename", "content", "expected"),
+    [
+        ("METADATA", b"Name: epr-broken\nAuthor: Jos\xe9\n", None),
+        ("RECORD", b"epr_broken/a,b.py,sha256=x,12\n", None),
+        ("RECORD", b"epr_broken.py,sha256=x,big\n", None),
+        ("RECORD", b"epr_brok\xe9n.py,,\n", None),
+        ("top_level.txt", b"epr_brok\xe9n\n", "epr-broken"),
+    ],
+)
+def test_unreadable_distribution_files(add_dist, tmp_path, caplog, filename, content, expected):
+    info = tmp_path / "epr_broken-1.0.dist-info"
+    (tmp_path / "epr_broken.py").touch()
+    add_dist(info.name, "epr-broken", RECORD="epr_broken.py,,\n")
+    (info / filename).write_bytes(content)
+    assert package_to_distribution(KNOWN_PACKAGE) == KNOWN_DISTRIBUTION
+    assert distribution_to_package(KNOWN_DISTRIBUTION) == KNOWN_PACKAGE
+    assert distribution_to_package("epr-absent", fallback=True) == "epr_absent"
+    assert package_to_distribution("epr_broken") == expected
+    assert info.name in caplog.text
+
+
 def test_packages_distributions_equals_the_stdlib():
     from importlib.metadata import packages_distributions
 
