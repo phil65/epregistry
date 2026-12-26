@@ -456,6 +456,7 @@ def test_packages_distributions_equals_the_stdlib():
     from epregistry.package_to_distribution import _packages_distributions
 
     expected = {pkg: set(dists) for pkg, dists in packages_distributions().items()}
+    expected.pop("__pycache__", None)  # installed with pip
     assert {pkg: set(dists) for pkg, dists in _packages_distributions().items()} == expected
 
 
@@ -488,7 +489,7 @@ def test_editables_helper_is_not_the_package(add_dist, tmp_path):
     record = f"{helper}.pth,,\n{helper}.py,,\n__pycache__/{helper}.cpython-314.pyc,,\n"
     add_dist("epr_tool-1.0.dist-info", "epr-tool", RECORD=record)
     assert distribution_to_package("epr-tool") == "epr_box"
-    assert distribution_to_packages("epr-tool") >= {"epr_box", "epr_space"}
+    assert distribution_to_packages("epr-tool") == {"epr_box", "epr_space"}
     assert package_to_distribution("epr_box") == "epr-tool"
     assert package_to_distribution(helper) is None
 
@@ -647,3 +648,18 @@ def test_package_with_a_pth_file_that_imports_it(add_dist, tmp_path):
     (tmp_path / "epr_start.pth").write_text("import epr_start\n")
     add_dist("epr_start-1.0.dist-info", "epr-start", RECORD="epr_start.py,,\nepr_start.pth,,\n")
     assert distribution_to_package("epr-start") == "epr_start"
+
+
+def test_only_modules_are_packages(add_dist, tmp_path):
+    """Failed before the fix: also `__pycache__` (recorded by pip) and `LICENSE`."""
+    from epregistry import package_to_distributions
+
+    (tmp_path / "__pycache__").mkdir()
+    (tmp_path / "__pycache__" / "epr_single.cpython-314.pyc").touch()
+    for file in ("epr_single.py", "LICENSE"):
+        (tmp_path / file).touch()
+    record = "epr_single.py,,\n__pycache__/epr_single.cpython-314.pyc,,\nLICENSE,,\n"
+    add_dist("epr_single-1.0.dist-info", "epr-single", RECORD=record)
+    assert distribution_to_packages("epr-single") == {"epr_single"}
+    assert "epr-single" not in (package_to_distributions("__pycache__") or [])
+    assert package_to_distributions("LICENSE") is None

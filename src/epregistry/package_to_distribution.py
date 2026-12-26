@@ -36,7 +36,10 @@ def _dist_files(dist: Distribution) -> Sequence[PackagePath]:
 
 
 def _top_level_names(dist: Distribution) -> set[str]:
-    """Return the top-level names of a distribution like `packages_distributions()`."""
+    """Return the top-level names of a distribution.
+
+    Like `packages_distributions()`, but without files and folders that aren't modules.
+    """
     declared = _read_dist_file(dist, "top_level.txt", lambda: dist.read_text("top_level.txt"))
     if declared_names := (declared or "").split():
         return set(declared_names)
@@ -46,9 +49,10 @@ def _top_level_names(dist: Distribution) -> set[str]:
             names.add(file.parts[0])
         elif file.suffix == ".py" and _EDITABLE_HELPER.fullmatch(file.stem):
             names |= _mapped_packages(file)
-        else:
-            names.add(inspect.getmodulename(file) or str(file))
-    return {name for name in names if "." not in name}
+        elif name := inspect.getmodulename(file):  # None e.g. for a LICENSE file
+            names.add(name)
+    # pip records the bytecode of single modules as __pycache__/<name>.cpython-314.pyc
+    return {name for name in names if "." not in name and name != "__pycache__"}
 
 
 def _mapped_packages(helper: PackagePath) -> set[str]:
@@ -116,7 +120,8 @@ def _packages_distributions() -> dict[str, list[str]]:
     """Like `importlib.metadata.packages_distributions()`, skipping broken distributions.
 
     For a distribution without metadata (e.g. left over from an interrupted uninstall)
-    the original has the name None on Python 3.14 and raises on 3.15.
+    the original has the name None on Python 3.14 and raises on 3.15. It also lists
+    `__pycache__` and files without a suffix as packages.
     """
     result: dict[str, list[str]] = {}
     for name, dist in _named_distributions():
