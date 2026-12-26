@@ -1,7 +1,7 @@
 """Module for managing entry points through a registry system."""
 
 from collections import defaultdict
-from importlib.metadata import distributions
+from importlib.metadata import EntryPoint, distributions
 import logging
 import pathlib
 import re
@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator, Mapping
-    from importlib.metadata import Distribution, EntryPoint, PackageMetadata
+    from importlib.metadata import Distribution, PackageMetadata
 
 
 logger = logging.getLogger(__name__)
@@ -345,8 +345,8 @@ class EntryPointRegistry[T = Any]:
         """
         return len(self.cache)
 
-    def __contains__(self, ep: str | EntryPoint) -> bool:
-        """Check if an entry point name exists.
+    def __contains__(self, ep: object) -> bool:
+        """Check whether an entry point or its name belongs to this group.
 
         Args:
             ep: The name / EntryPoint object to check.
@@ -356,7 +356,10 @@ class EntryPointRegistry[T = Any]:
         """
         if isinstance(ep, str):
             return ep in self.cache
-        return ep in self.cache.values()
+        if isinstance(ep, EntryPoint):
+            found = self.cache.get(ep.name)
+            return found is not None and found == ep
+        return False
 
     def names(self) -> list[str]:
         """Get a list of all available entry point names.
