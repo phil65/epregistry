@@ -68,6 +68,23 @@ def _add_dist(mapping: dict[str, list[str]], package: str, name: str) -> None:
         dists.append(name)
 
 
+def _named_distributions() -> list[tuple[str, Distribution]]:
+    """Return all distributions that have a name, in a stable order.
+
+    `distributions()` lists the directories in sys.path order, but the distributions of
+    one directory like the file system does: those are sorted by name here.
+    """
+    found: list[tuple[int, str, str, Distribution]] = []
+    directories: dict[str | None, int] = {}
+    for dist in distributions():
+        if name := _dist_name(dist):
+            directory = _read_dist_file(dist, "location", lambda d=dist: str(d.locate_file("")))
+            position = directories.setdefault(directory, len(directories))
+            found.append((position, _normalize_dist(name), name, dist))
+    found.sort(key=lambda item: item[:3])
+    return [(name, dist) for *_, name, dist in found]
+
+
 def _packages_distributions() -> dict[str, list[str]]:
     """Like `importlib.metadata.packages_distributions()`, skipping broken distributions.
 
@@ -75,10 +92,9 @@ def _packages_distributions() -> dict[str, list[str]]:
     the original has the name None on Python 3.14 and raises on 3.15.
     """
     result: dict[str, list[str]] = {}
-    for dist in distributions():
-        if name := _dist_name(dist):
-            for pkg in _top_level_names(dist):
-                _add_dist(result, pkg, name)
+    for name, dist in _named_distributions():
+        for pkg in _top_level_names(dist):
+            _add_dist(result, pkg, name)
     return result
 
 
@@ -147,6 +163,16 @@ def _primary_package(distribution_name: str, packages: Iterable[str]) -> str | N
     return next((p for p in candidates if _normalize(p) == target), candidates[0])
 
 
+def _primary_distribution(package_name: str, dists: Sequence[str]) -> str:
+    """Pick the distribution a package belongs to if several install files into it.
+
+    Prefers the one named like the package (plugins often add modules to the package
+    of the application), otherwise the first one.
+    """
+    target = _normalize(package_name)
+    return next((dist for dist in dists if _normalize(dist) == target), dists[0])
+
+
 @cache
 def get_packages_distributions() -> Mapping[str, Sequence[str]]:
     """Cached mapping of top-level packages to their distributions (read-only).
@@ -156,9 +182,8 @@ def get_packages_distributions() -> Mapping[str, Sequence[str]]:
     """
     mapping = {pkg: list(dists) for pkg, dists in _packages_distributions().items()}
     known = {dist for dists in mapping.values() for dist in dists}
-    for dist in distributions():
-        name = _dist_name(dist)
-        if not name or name in known:
+    for name, dist in _named_distributions():
+        if name in known:
             continue
         for pkg in _editable_packages(dist):
             _add_dist(mapping, pkg, name)
@@ -173,7 +198,7 @@ def _get_normalized_pkg_dist_map() -> dict[str, str]:
         A dictionary mapping normalized package names to their distribution names.
     """
     result = {
-        pkg.lower().replace("-", "_"): dists[0]
+        pkg.lower().replace("-", "_"): _primary_distribution(pkg, dists)
         for pkg, dists in get_packages_distributions().items()
     }
     # Names without leading underscore must not replace another package's real name
@@ -231,6 +256,10 @@ def package_to_distributions(package_name: str) -> list[str] | None:
 def package_to_distribution(package_name: str) -> str | None:
     """Convert a package name to its distribution name.
 
+    If several distributions install files into the package, returns the one named like
+    the package, else the first one (sys.path order, then alphabetical). Use
+    package_to_distributions() to get all of them.
+
     Args:
         package_name: The name of the package
 
@@ -252,7 +281,7 @@ def package_to_distribution(package_name: str) -> str | None:
     # First try direct lookup
     pkg_dist_map = get_packages_distributions()
     if package_name in pkg_dist_map:
-        return pkg_dist_map[package_name][0]
+        return _primary_distribution(package_name, pkg_dist_map[package_name])
 
     # Try normalized lookup with and without underscore prefix
     try:

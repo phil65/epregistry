@@ -54,7 +54,9 @@ helpers, and package-name <-> distribution-name conversion. It is used by other 
     normalized guess instead of `None`), `clear_caches()` (also clears the entry point
     cache; clears in dependency order, base mapping first), `get_cache_info()`. `distribution_to_package` picks deterministically
     (`_primary_package`: the package named like the distribution, else no leading
-    underscore, shortest, alphabetical).
+    underscore, shortest, alphabetical), `package_to_distribution` too
+    (`_primary_distribution`: the distribution named like the package, else the first in
+    sys.path order, within a directory alphabetical: `_named_distributions`).
 - `src/epregistry/log.py`: `get_logger()` helper (currently not used internally).
 - `src/epregistry/__init__.py`: public re-exports and `__all__`; `__version__` comes from
   installed metadata.

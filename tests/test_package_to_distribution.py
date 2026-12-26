@@ -515,3 +515,57 @@ def test_distributions_are_listed_once(add_dist, tmp_path):
         add_dist(f"epr_flat-{version}.dist-info", "epr-flat", RECORD="epr_flat.pth,,\n")
     assert package_to_distributions("epr_tool") == ["epr-tool"]
     assert package_to_distributions("epr_flat") == ["epr-flat"]
+
+
+@pytest.mark.parametrize("order", ["ab", "ba"])
+def test_package_belongs_to_the_distribution_with_its_name(add_dist, tmp_path, order: str):
+    """Failed before the fix: a plugin was returned if its distribution was listed first."""
+    from epregistry import package_to_distributions
+
+    (tmp_path / "Epr_App").mkdir()
+    (tmp_path / "Epr_App" / "__init__.py").touch()
+    (tmp_path / "Epr_App" / "extra.py").touch()
+    files = {order[0]: ("epr-app", "__init__"), order[1]: ("epr-app-extra", "extra")}
+    for prefix, (name, module) in files.items():
+        add_dist(f"{prefix}-1.0.dist-info", name, RECORD=f"Epr_App/{module}.py,,\n")
+    assert package_to_distributions("Epr_App") == ["epr-app", "epr-app-extra"]
+    assert package_to_distribution("Epr_App") == "epr-app"
+    assert package_to_distribution("epr-app") == "epr-app"
+
+
+def test_editable_package_belongs_to_the_distribution_with_its_name(add_dist, tmp_path):
+    """Failed before the fix: editable installs with a .pth file only always came last."""
+    (tmp_path / "epr_app" / "plugins").mkdir(parents=True)
+    (tmp_path / "epr_app" / "__init__.py").touch()
+    (tmp_path / "epr_app" / "plugins" / "extra.py").touch()
+    (tmp_path / "epr_app.pth").write_text(".")
+    add_dist("epr_app-1.0.dist-info", "epr-app", RECORD="epr_app.pth,,\n")
+    add_dist("a_extra-1.0.dist-info", "a-extra", RECORD="epr_app/plugins/extra.py,,\n")
+    assert package_to_distribution("epr_app") == "epr-app"
+
+
+def test_distributions_are_listed_in_a_stable_order(tmp_path, monkeypatch: pytest.MonkeyPatch):
+    """Sorted within a directory; the first directory on sys.path wins, it is imported from."""
+    import sys
+
+    from epregistry import package_to_distributions
+
+    def make_dist(directory: str, name: str):
+        from importlib.metadata import PathDistribution
+
+        info = tmp_path / directory / f"{name}-1.0.dist-info"
+        info.mkdir(parents=True)
+        (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n")
+        (info / "top_level.txt").write_text("epr_space\n")
+        return PathDistribution(info)
+
+    listed = [make_dist(*args) for args in (("1", "epr-c"), ("1", "Epr-B"), ("2", "epr-a"))]
+    mod = sys.modules["epregistry.package_to_distribution"]
+    monkeypatch.setattr(mod, "distributions", lambda: listed)
+    clear_caches()
+    try:
+        assert package_to_distributions("epr_space") == ["Epr-B", "epr-c", "epr-a"]
+        assert package_to_distribution("epr_space") == "Epr-B"
+    finally:
+        monkeypatch.undo()
+        clear_caches()
