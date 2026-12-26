@@ -10,10 +10,12 @@ helpers, and package-name <-> distribution-name conversion. It is used by other 
 ## Architecture
 
 - `src/epregistry/epregistry.py`: entry point registries.
-  - `_get_entry_point_cache()` builds the module-global `_entry_point_cache`
-    (`{group: {name: EntryPoint}}`, first of same-named entry points wins) once, under a lock
-    (double-checked); every registry and helper shares it, the groups are
-    `MappingProxyType`. `clear_entry_point_cache()` drops it (and the per-Distribution name
+  - `_get_entry_point_cache()` builds the module-global `_entry_point_cache` once, under a
+    lock (double-checked); every registry and helper shares it. `by_name`
+    (`{group: {name: EntryPoint}}`, first of same-named entry points wins, the groups are
+    `MappingProxyType`) is for `EntryPointRegistry`, `complete` (all entry points) for
+    `ModuleEntryPointRegistry` and the free functions; those that return names choose the
+    first after filtering. `clear_entry_point_cache()` drops it (and the per-Distribution name
     cache `_dist_names` used by the search/filter helpers).
   - `_entry_points()`: like `importlib.metadata.entry_points()` (first of same-named
     distributions wins), but a distribution whose `entry_points.txt` can't be read or

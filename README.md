@@ -167,6 +167,11 @@ for entry_point in registry:
     print(entry_point.name)
 ```
 
+Several distributions can provide an entry point with the same group and name, e.g.
+setuptools and wheel. The group-based registry finds the first one (`sys.path` order), the
+module-based registry and `filter_entry_points(distribution=...)` find those of the module
+or distribution you ask for.
+
 ## Advanced Features
 
 ### Metadata Access
