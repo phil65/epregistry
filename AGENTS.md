@@ -43,6 +43,10 @@ helpers, and package-name <-> distribution-name conversion. It is used by other 
     and raises on 3.15). Tests patch it.
   - `get_packages_distributions()` (cached) also adds packages of `.pth`-based editable
     installs (uv_build editables only ship a `.pth` file) via `_editable_packages()`.
+  - `_mapped_packages()` reads the packages from the helper modules that editable installs
+    made with the `editables` library, meson-python or scikit-build-core consist of. They
+    are recognized by name (`_EDITABLE_HELPER`), not by the `.pth` file: ordinary packages
+    have `.pth` files that import them, too.
   - Normalized lookup maps (`_get_normalized_pkg_dist_map`, `_get_normalized_dist_pkg_map`)
     lowercase and map `-` to `_` (distribution names like PEP 503: `-`, `_`, `.`); leading
     underscores are stripped only for matching, the returned package names are the real

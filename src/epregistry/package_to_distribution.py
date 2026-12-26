@@ -1,3 +1,5 @@
+import ast
+import contextlib
 from functools import cache, lru_cache
 from importlib.metadata import distributions
 import inspect
@@ -14,8 +16,12 @@ if TYPE_CHECKING:
     from importlib.metadata import Distribution, PackagePath
 
 
-# Module of an editable install made with the `editables` library
-_EDITABLE_HELPER = "_editable_impl_"
+# Modules that editable installs of some build backends consist of: `_editable_impl_<name>`
+# (`editables` library), `_<name>_editable_loader` (meson-python), `_editable_skbc_<name>` and
+# `_<name>_editable` (scikit-build-core, the latter up to 0.11)
+_EDITABLE_HELPER = re.compile(r"_editable_(impl|skbc)_\w+|_\w+_editable(_loader)?")
+# What the helpers of meson-python and scikit-build-core call with the names of the modules
+_EDITABLE_HELPER_CALLS = {"install", "install_inplace", "MesonpyMetaFinder"}
 
 
 def _dist_name(dist: Distribution) -> str | None:
@@ -36,26 +42,47 @@ def _top_level_names(dist: Distribution) -> set[str]:
         return set(declared_names)
     names: set[str] = set()
     for file in _dist_files(dist):
-        name = file.parts[0] if len(file.parts) > 1 else inspect.getmodulename(file) or str(file)
-        if name.startswith(_EDITABLE_HELPER):
+        if len(file.parts) > 1:
+            names.add(file.parts[0])
+        elif file.suffix == ".py" and _EDITABLE_HELPER.fullmatch(file.stem):
             names |= _mapped_packages(file)
         else:
-            names.add(name)
+            names.add(inspect.getmodulename(file) or str(file))
     return {name for name in names if "." not in name}
 
 
 def _mapped_packages(helper: PackagePath) -> set[str]:
-    """Return the top-level packages an `_editable_impl_<name>.py` makes importable.
+    """Return the top-level packages the helper module of an editable install makes importable.
 
     Build backends that use the `editables` library (hatchling with `dev-mode-exact`,
     pdm-backend with `editable-backend = "editables"`) install this module instead of the
     package, with lines like `F.map_module('foo.bar', '/path/to/foo/bar/__init__.py')`.
+    Those of meson-python and scikit-build-core end with a call like
+    `install('dist-name', {'foo'}, ...)` or `install({'foo.bar': '/path/to/bar.py'}, ...)`,
+    in a function if they are started by a `.start` file (Python 3.15).
     """
     try:
         content = helper.read_text(encoding="utf-8")
     except OSError, UnicodeDecodeError:
         return set()
-    return set(re.findall(r"^F\.map_module\(['\"](\w+)", content, re.MULTILINE))
+    if helper.name.startswith("_editable_impl_"):
+        return set(re.findall(r"^F\.map_module\(['\"](\w+)", content, re.MULTILINE))
+    try:
+        tree = ast.parse(content)
+    except SyntaxError, ValueError:
+        return set()
+    modules: set[str] = set()
+    for node in ast.walk(tree):
+        match node:
+            case ast.Call(func=ast.Name(id=name)) if name in _EDITABLE_HELPER_CALLS:
+                # The second argument of install_inplace() are directories
+                for arg in node.args[: 1 if name == "install_inplace" else 2]:
+                    with contextlib.suppress(ValueError):  # not a literal
+                        value = ast.literal_eval(arg)
+                        if isinstance(value, dict | set | list):
+                            modules.update(map(str, value))
+    names = {module.partition(".")[0] for module in modules}
+    return {name for name in names if name.isidentifier()}
 
 
 def _add_dist(mapping: dict[str, list[str]], package: str, name: str) -> None:

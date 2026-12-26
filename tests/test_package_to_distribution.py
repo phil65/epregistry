@@ -569,3 +569,81 @@ def test_distributions_are_listed_in_a_stable_order(tmp_path, monkeypatch: pytes
     finally:
         monkeypatch.undo()
         clear_caches()
+
+
+_MESON_INIT = """
+class MesonpyMetaFinder:
+    def __init__(self, package_name, names, path, cmd, verbose=False): ...
+
+def init():
+    finder = MesonpyMetaFinder(
+        'epr-tool',
+        {'epr_box', 'epr_single'},
+        '/src/build/cp314',
+        ['ninja'],
+        False,
+    )
+"""
+_MESON_INSTALL = """
+def install(package_name, names, path, cmd, verbose):
+    MesonpyMetaFinder(package_name, names, path, cmd, verbose)
+
+install(
+    'epr-tool',
+    {'epr_box', 'epr_single'},
+    '/src/build/cp314',
+    ['ninja'],
+    False,
+)"""
+_SKBUILD_INSTALL = """
+def install(known_source_files, known_wheel_files, path, rebuild=False): ...
+
+
+install({'epr_box': '/src/epr_box/__init__.py'}, {'epr_single': 'epr_single.so'}, None, False)
+"""
+_SKBUILD_START = """
+def entrypoint() -> None:
+    install({'epr_box.a': '/src/epr_box/a.py'}, {'epr_single': 'epr_single.so'}, {}, [])
+"""
+_SKBUILD_INPLACE = """
+install_inplace(['epr_box', 'epr_single'], ['/src'], '/src', False, False, [])
+"""
+
+
+@pytest.mark.parametrize(
+    ("helper", "content"),
+    [
+        ("_epr_tool_editable_loader", _MESON_INIT),
+        ("_epr_tool_editable_loader", _MESON_INSTALL),
+        ("_epr_tool_editable", _SKBUILD_INSTALL),
+        ("_editable_skbc_epr_tool", _SKBUILD_INSTALL),
+        ("_editable_skbc_epr_tool", _SKBUILD_START),
+        ("_editable_skbc_epr_tool", _SKBUILD_INPLACE),
+    ],
+)
+def test_editable_loader_is_not_the_package(add_dist, tmp_path, helper: str, content: str):
+    """Failed before the fix: the package was the helper of meson-python / scikit-build-core."""
+    (tmp_path / f"{helper}.py").write_text(content)
+    add_dist("epr_tool-1.0.dist-info", "epr-tool", RECORD=f"{helper}.pth,,\n{helper}.py,,\n")
+    assert distribution_to_packages("epr-tool") == {"epr_box", "epr_single"}
+    assert package_to_distribution("epr_box") == "epr-tool"
+    assert package_to_distribution(helper) is None
+
+
+def test_unreadable_editable_loader_is_not_the_package(add_dist, tmp_path):
+    """The package is then looked for in the directories of the .pth file."""
+    (tmp_path / "_editable_skbc_epr_tool.py").write_text("install(")
+    (tmp_path / "_editable_skbc_epr_tool.pth").write_text("import _editable_skbc_epr_tool\nsrc\n")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "epr_tool.py").touch()
+    record = "_editable_skbc_epr_tool.py,,\n_editable_skbc_epr_tool.pth,,\n"
+    add_dist("epr_tool-1.0.dist-info", "epr-tool", RECORD=record)
+    assert distribution_to_packages("epr-tool") == {"epr_tool"}
+
+
+def test_package_with_a_pth_file_that_imports_it(add_dist, tmp_path):
+    """Modules like `future_fstrings` start themselves with a .pth file: not a helper."""
+    (tmp_path / "epr_start.py").touch()
+    (tmp_path / "epr_start.pth").write_text("import epr_start\n")
+    add_dist("epr_start-1.0.dist-info", "epr-start", RECORD="epr_start.py,,\nepr_start.pth,,\n")
+    assert distribution_to_package("epr-start") == "epr_start"
