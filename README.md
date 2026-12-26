@@ -167,6 +167,11 @@ for entry_point in registry:
     print(entry_point.name)
 ```
 
+Several distributions can provide an entry point with the same group and name, e.g.
+setuptools and wheel. The group-based registry finds the first one (`sys.path` order), the
+module-based registry and `filter_entry_points(distribution=...)` find those of the module
+or distribution you ask for.
+
 ## Advanced Features
 
 ### Metadata Access
@@ -255,8 +260,8 @@ pkg_name = distribution_to_package("some-dist", fallback=True)  # 'some_dist'
 
 Editable installs that only ship a `.pth` file (e.g. built with `uv_build`) are resolved
 when the normalized distribution name is importable from the path in that `.pth` file. Those made with the `editables` library
-(hatchling with `dev-mode-exact`, pdm-backend with `editable-backend = "editables"`) name
-their packages in a helper module, which is read.
+(hatchling with `dev-mode-exact`, pdm-backend with `editable-backend = "editables"`), with
+meson-python or with scikit-build-core name their packages in a helper module, which is read.
 
 ## Integration with Package Management
 

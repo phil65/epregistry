@@ -300,7 +300,8 @@ def test_get_all_entry_points():
 
     eps = get_all_entry_points()
     assert any(ep.group == CONSOLE_SCRIPTS and ep.name == "pytest" for ep in eps)
-    assert len(eps) == sum(len(EntryPointRegistry[Any](g)) for g in available_groups())
+    # At least: several distributions can provide the same name
+    assert len(eps) >= sum(len(EntryPointRegistry[Any](g)) for g in available_groups())
 
 
 def test_load_all_skips_failing_entry_points(
@@ -525,3 +526,56 @@ def test_search_in_distributions_ignores_separators(
     assert "epregistry.test.names" in search_entry_points(query)
     # other names are compared as they are
     assert "epregistry.test.names" not in search_entry_points("some-name")
+
+
+@pytest.fixture
+def same_names(tmp_path, monkeypatch: pytest.MonkeyPatch):
+    """Two distributions with the same entry point name; `epr-first` is first on sys.path."""
+    from epregistry import clear_caches
+
+    for name, value in (("epr-second", "os.path:join"), ("epr-first", "os:getcwd")):
+        info = tmp_path / name / f"{name.replace('-', '_')}-1.0.dist-info"
+        info.mkdir(parents=True)
+        (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n")
+        (info / "entry_points.txt").write_text(f"[epregistry.test.same]\nrun = {value}\n")
+        monkeypatch.syspath_prepend(str(tmp_path / name))
+    clear_caches()
+    yield "epregistry.test.same"
+    monkeypatch.undo()
+    clear_caches()
+
+
+def test_same_name_is_found_for_its_own_distribution(same_names: str):
+    """Failed before the fix: the second one was only in `importlib.metadata`."""
+    from epregistry import filter_entry_points, list_distributions, search_entry_points
+
+    for name, value in (("epr-first", "os:getcwd"), ("epr-second", "os.path:join")):
+        for found in (filter_entry_points(distribution=name), search_entry_points(name)):
+            assert {n: ep.value for n, ep in found[same_names].items()} == {"run": value}
+        assert name in list_distributions()
+
+
+def test_same_name_without_distribution_is_the_first(same_names: str):
+    from epregistry import filter_entry_points, search_entry_points
+
+    first = EntryPointRegistry[Any](same_names).get_all()
+    assert first["run"].value == "os:getcwd"
+    assert filter_entry_points(group=same_names) == {same_names: first}
+    assert search_entry_points(same_names) == {same_names: first}
+
+
+def test_get_all_entry_points_contains_same_names(same_names: str):
+    from epregistry import get_all_entry_points
+
+    values = [ep.value for ep in get_all_entry_points() if ep.group == same_names]
+    assert values == ["os:getcwd", "os.path:join"]
+
+
+def test_module_registry_contains_same_names(same_names: str):
+    """Failed before the fix: entry points of `os.path` and with them the group were missing."""
+    from epregistry import ModuleEntryPointRegistry
+
+    registry = ModuleEntryPointRegistry[Any]("os.path")
+    assert [ep.value for ep in registry.get_group(same_names)] == ["os.path:join"]
+    assert len(ModuleEntryPointRegistry[Any]("os").load_group(same_names)) == 2  # noqa: PLR2004
+    assert len(ModuleEntryPointRegistry[Any]().get_group(same_names)) == 2  # noqa: PLR2004

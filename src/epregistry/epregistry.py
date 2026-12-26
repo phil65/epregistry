@@ -7,7 +7,7 @@ import pathlib
 import re
 import threading
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 
 if TYPE_CHECKING:
@@ -20,12 +20,22 @@ logger = logging.getLogger(__name__)
 # {group: {name: EntryPoint}}, the groups read-only
 type _EntryPointCache = dict[str, Mapping[str, EntryPoint]]
 # (global cache a module view was built from, the view)
-type _ModuleView = tuple[_EntryPointCache, dict[str, list[EntryPoint]]]
+type _ModuleView = tuple[_Cache, dict[str, list[EntryPoint]]]
 
-# Global cache for ALL entry points across all groups: {group: {name: EntryPoint}}.
+
+class _Cache(NamedTuple):
+    """The entry points of all distributions (one object, so both views always match)."""
+
+    by_name: _EntryPointCache
+    """For lookups by name: the first one of same-named entry points in a group."""
+    complete: tuple[EntryPoint, ...]
+    """All of them, ordered by group."""
+
+
+# Global cache for ALL entry points across all groups.
 # Built lazily under a lock (double-checked, so concurrent first calls under
 # free-threading build it once); `clear_entry_point_cache()` drops it.
-_entry_point_cache: _EntryPointCache | None = None
+_entry_point_cache: _Cache | None = None
 _entry_point_cache_lock = threading.Lock()
 _EMPTY_GROUP: Mapping[str, EntryPoint] = MappingProxyType({})
 # Distribution names of the cached entry points, by Distribution object (hashed
@@ -58,22 +68,23 @@ def _entry_points() -> Iterator[EntryPoint]:
         yield from eps
 
 
-def _initialize_cache() -> _EntryPointCache:
-    """Read ALL entry points into a nested dictionary.
+def _initialize_cache() -> _Cache:
+    """Read ALL entry points.
 
     Returns:
-        dict: A nested dictionary mapping group names to their entry points.
-            Structure: {group_name: {entry_point_name: entry_point}}, the
-            groups as read-only mappings
-            Of same-named entry points in a group the first one wins (sys.path
-            order, like `importlib.metadata` resolves distributions).
+        The complete list, and a nested dictionary mapping group names to their entry
+        points: {group_name: {entry_point_name: entry_point}}, the groups as read-only
+        mappings. There the first of same-named entry points in a group wins (sys.path
+        order, like `importlib.metadata` resolves distributions).
     """
     all_entry_points: defaultdict[str, dict[str, Any]] = defaultdict(dict)
+    complete: defaultdict[str, list[EntryPoint]] = defaultdict(list)
     for ep in _entry_points():
+        complete[ep.group].append(ep)
         group = all_entry_points[ep.group]
         if (existing := group.get(ep.name)) is not None:
             logger.debug(
-                "Ignoring entry point %r (%s) in group %r: already provided by %s",
+                "Ignoring entry point %r (%s) in group %r for lookups: already provided by %s",
                 ep.name,
                 ep.value,
                 ep.group,
@@ -81,10 +92,13 @@ def _initialize_cache() -> _EntryPointCache:
             )
             continue
         group[ep.name] = ep
-    return {group: MappingProxyType(eps) for group, eps in all_entry_points.items()}
+    return _Cache(
+        by_name={group: MappingProxyType(eps) for group, eps in all_entry_points.items()},
+        complete=tuple(ep for eps in complete.values() for ep in eps),
+    )
 
 
-def _get_entry_point_cache() -> _EntryPointCache:
+def _get_entry_point_cache() -> _Cache:
     """Get or initialize the global entry point cache (treat it as read-only)."""
     global _entry_point_cache
     if (cache := _entry_point_cache) is not None:
@@ -111,15 +125,15 @@ def get_all_entry_points() -> list[EntryPoint]:
     """Get all available entry points across all groups.
 
     Returns:
-        A flat list of all entry points of all groups.
+        A flat list of all entry points of all groups. Several distributions can
+        provide one with the same group and name, `EntryPointRegistry` finds the first.
 
     Example:
         >>> all_eps = get_all_entry_points()
         >>> for ep in all_eps:
         ...     print(f"{ep.group} / {ep.name}: {ep.value}")
     """
-    cache = EntryPointRegistry._get_cache()
-    return [ep for group_eps in cache.values() for ep in group_eps.values()]
+    return list(_get_entry_point_cache().complete)
 
 
 class ModuleEntryPointRegistry[T = Any]:
@@ -127,7 +141,9 @@ class ModuleEntryPointRegistry[T = Any]:
 
     This class provides an interface to work with entry points grouped by their
     source modules. It shares the same global cache as EntryPointRegistry but
-    presents a different view of the data.
+    presents a different view of the data: all entry points of the module, also those
+    whose name is already provided by another distribution (EntryPointRegistry finds
+    the first of same-named entry points).
 
     Attributes:
         module: The module name to filter entry points by.
@@ -162,21 +178,19 @@ class ModuleEntryPointRegistry[T = Any]:
 
         # If no module specified, don't filter
         if self.module is None:
-            for group_eps in global_cache.values():
-                for ep in group_eps.values():
-                    result[ep.group].append(ep)
+            for ep in global_cache.complete:
+                result[ep.group].append(ep)
         else:
             module_with_dot = f"{self.module}."
-            for group_eps in global_cache.values():
-                for ep in group_eps.values():
-                    module = _entry_point_module(ep)
-                    if module == self.module or (module and module.startswith(module_with_dot)):
-                        result[ep.group].append(ep)
+            for ep in global_cache.complete:
+                module = _entry_point_module(ep)
+                if module == self.module or (module and module.startswith(module_with_dot)):
+                    result[ep.group].append(ep)
 
         return global_cache, dict(result)
 
     @staticmethod
-    def _get_cache() -> _EntryPointCache:
+    def _get_cache() -> _Cache:
         """Get the global entry point cache (read-only)."""
         return _get_entry_point_cache()
 
@@ -205,7 +219,7 @@ class ModuleEntryPointRegistry[T = Any]:
             List of loaded entry points.
             Any entry points that fail to load will not be included in the result.
         """
-        return list(_load_entry_points(self.get_group(group)).values())
+        return [loaded for _, loaded in _load_entry_points(self.get_group(group))]
 
     def __iter__(self) -> Iterator[tuple[str, list[EntryPoint]]]:
         """Iterate over groups and their entry points."""
@@ -271,8 +285,8 @@ class EntryPointRegistry[T = Any]:
 
     @staticmethod
     def _get_cache() -> _EntryPointCache:
-        """Get the global entry point cache (read-only)."""
-        return _get_entry_point_cache()
+        """Get the global entry point cache for lookups by name (read-only)."""
+        return _get_entry_point_cache().by_name
 
     def get(self, name: str) -> EntryPoint | None:
         """Get an entry point by name.
@@ -367,7 +381,7 @@ class EntryPointRegistry[T = Any]:
             Dictionary mapping entry point names to loaded entry points.
             Any entry points that fail to load will not be included in the result.
         """
-        result: dict[str, Any] = _load_entry_points(self.cache.values())
+        result: dict[str, Any] = dict(_load_entry_points(self.cache.values()))
         logger.debug("Available entry points: %s", sorted(result))
         return result
 
@@ -424,12 +438,12 @@ class EntryPointRegistry[T = Any]:
         return pathlib.Path(file_path).resolve().parent
 
 
-def _load_entry_points(entry_points: Iterable[EntryPoint]) -> dict[str, Any]:
-    """Load entry points of one group by name, leaving out the ones that fail."""
-    result: dict[str, Any] = {}
+def _load_entry_points(entry_points: Iterable[EntryPoint]) -> list[tuple[str, Any]]:
+    """Return (name, loaded object) of entry points, leaving out the ones that fail."""
+    result: list[tuple[str, Any]] = []
     for ep in entry_points:
         try:
-            result[ep.name] = ep.load()
+            result.append((ep.name, ep.load()))
         except Exception as e:  # noqa: BLE001
             msg = "Failed to load entry point %r from group %r: %s"
             logger.warning(msg, ep.name, ep.group, str(e))
@@ -519,9 +533,10 @@ def filter_entry_points(
             (supports simple wildcards: * and ?)
 
     Returns:
-        Filtered dictionary of entry points maintaining the same structure as the cache
+        Filtered dictionary of entry points: {group: {name: entry point}}. Of same-named
+        ones in a group the first that matches, so the entry points of a distribution
+        are found even if another one provides the same names.
     """
-    cache = EntryPointRegistry._get_cache()
     result: dict[str, dict[str, EntryPoint]] = {}
 
     def match_pattern(text: str, pattern: str) -> bool:
@@ -530,31 +545,26 @@ def filter_entry_points(
 
         return fnmatch.fnmatch(text.lower(), pattern.lower())
 
-    for group_name, group_eps in cache.items():
+    for ep in _get_entry_point_cache().complete:
         # Filter by group if specified
-        if group and not match_pattern(group_name, group):
+        if group and not match_pattern(ep.group, group):
             continue
 
-        filtered_eps = {}
-        for ep_name, ep in group_eps.items():
-            # Filter by distribution if specified
-            if distribution and not (
-                (name := _dist_name(ep))
-                and (
-                    match_pattern(name, distribution)
-                    or match_pattern(_normalize_dist_name(name), _normalize_dist_name(distribution))
-                )
-            ):
-                continue
+        # Filter by distribution if specified
+        if distribution and not (
+            (name := _dist_name(ep))
+            and (
+                match_pattern(name, distribution)
+                or match_pattern(_normalize_dist_name(name), _normalize_dist_name(distribution))
+            )
+        ):
+            continue
 
-            # Filter by name pattern if specified
-            if name_pattern and not match_pattern(ep_name, name_pattern):
-                continue
+        # Filter by name pattern if specified
+        if name_pattern and not match_pattern(ep.name, name_pattern):
+            continue
 
-            filtered_eps[ep_name] = ep
-
-        if filtered_eps:
-            result[group_name] = filtered_eps
+        result.setdefault(ep.group, {}).setdefault(ep.name, ep)
 
     return result
 
@@ -575,38 +585,25 @@ def search_entry_points(
             are equal)
 
     Returns:
-        Dictionary of matching entry points
+        Dictionary of matching entry points: {group: {name: entry point}}. Of same-named
+        ones in a group the first that matches.
     """
-    cache = EntryPointRegistry._get_cache()
     result: dict[str, dict[str, EntryPoint]] = {}
     query = query.lower()
 
-    for group_name, group_eps in cache.items():
-        matching_eps = {}
-
-        # Check group name
-        group_matches = include_groups and query in group_name.lower()
-
-        for ep_name, ep in group_eps.items():
-            matches = False
-
-            # Check entry point name
-            if include_names and query in ep_name.lower():
-                matches = True
-
-            # Check distribution name
-            if (
-                include_distributions
-                and (name := _dist_name(ep))
-                and _normalize_dist_name(query) in _normalize_dist_name(name)
-            ):
-                matches = True
-
-            if matches or group_matches:
-                matching_eps[ep_name] = ep
-
-        if matching_eps:
-            result[group_name] = matching_eps
+    for ep in _get_entry_point_cache().complete:
+        matches = (include_groups and query in ep.group.lower()) or (
+            include_names and query in ep.name.lower()
+        )
+        if (
+            not matches
+            and include_distributions
+            and (name := _dist_name(ep))
+            and _normalize_dist_name(query) in _normalize_dist_name(name)
+        ):
+            matches = True
+        if matches:
+            result.setdefault(ep.group, {}).setdefault(ep.name, ep)
 
     return result
 
@@ -617,13 +614,7 @@ def list_distributions() -> set[str]:
     Returns:
         Set of distribution names
     """
-    cache = EntryPointRegistry._get_cache()
-    return {
-        name
-        for group_eps in cache.values()
-        for ep in group_eps.values()
-        if (name := _dist_name(ep))
-    }
+    return {name for ep in _get_entry_point_cache().complete if (name := _dist_name(ep))}
 
 
 if __name__ == "__main__":

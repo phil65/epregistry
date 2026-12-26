@@ -10,10 +10,12 @@ helpers, and package-name <-> distribution-name conversion. It is used by other 
 ## Architecture
 
 - `src/epregistry/epregistry.py`: entry point registries.
-  - `_get_entry_point_cache()` builds the module-global `_entry_point_cache`
-    (`{group: {name: EntryPoint}}`, first of same-named entry points wins) once, under a lock
-    (double-checked); every registry and helper shares it, the groups are
-    `MappingProxyType`. `clear_entry_point_cache()` drops it (and the per-Distribution name
+  - `_get_entry_point_cache()` builds the module-global `_entry_point_cache` once, under a
+    lock (double-checked); every registry and helper shares it. `by_name`
+    (`{group: {name: EntryPoint}}`, first of same-named entry points wins, the groups are
+    `MappingProxyType`) is for `EntryPointRegistry`, `complete` (all entry points) for
+    `ModuleEntryPointRegistry` and the free functions; those that return names choose the
+    first after filtering. `clear_entry_point_cache()` drops it (and the per-Distribution name
     cache `_dist_names` used by the search/filter helpers).
   - `_entry_points()`: like `importlib.metadata.entry_points()` (first of same-named
     distributions wins), but a distribution whose `entry_points.txt` can't be read or
@@ -43,6 +45,10 @@ helpers, and package-name <-> distribution-name conversion. It is used by other 
     and raises on 3.15). Tests patch it.
   - `get_packages_distributions()` (cached) also adds packages of `.pth`-based editable
     installs (uv_build editables only ship a `.pth` file) via `_editable_packages()`.
+  - `_mapped_packages()` reads the packages from the helper modules that editable installs
+    made with the `editables` library, meson-python or scikit-build-core consist of. They
+    are recognized by name (`_EDITABLE_HELPER`), not by the `.pth` file: ordinary packages
+    have `.pth` files that import them, too.
   - Normalized lookup maps (`_get_normalized_pkg_dist_map`, `_get_normalized_dist_pkg_map`)
     lowercase and map `-` to `_` (distribution names like PEP 503: `-`, `_`, `.`); leading
     underscores are stripped only for matching, the returned package names are the real
@@ -54,7 +60,9 @@ helpers, and package-name <-> distribution-name conversion. It is used by other 
     normalized guess instead of `None`), `clear_caches()` (also clears the entry point
     cache; clears in dependency order, base mapping first), `get_cache_info()`. `distribution_to_package` picks deterministically
     (`_primary_package`: the package named like the distribution, else no leading
-    underscore, shortest, alphabetical).
+    underscore, shortest, alphabetical), `package_to_distribution` too
+    (`_primary_distribution`: the distribution named like the package, else the first in
+    sys.path order, within a directory alphabetical: `_named_distributions`).
 - `src/epregistry/log.py`: `get_logger()` helper (currently not used internally).
 - `src/epregistry/__init__.py`: public re-exports and `__all__`; `__version__` comes from
   installed metadata.

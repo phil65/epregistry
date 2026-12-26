@@ -1,3 +1,5 @@
+import ast
+import contextlib
 from functools import cache, lru_cache
 from importlib.metadata import distributions
 import inspect
@@ -14,8 +16,12 @@ if TYPE_CHECKING:
     from importlib.metadata import Distribution, PackagePath
 
 
-# Module of an editable install made with the `editables` library
-_EDITABLE_HELPER = "_editable_impl_"
+# Modules that editable installs of some build backends consist of: `_editable_impl_<name>`
+# (`editables` library), `_<name>_editable_loader` (meson-python), `_editable_skbc_<name>` and
+# `_<name>_editable` (scikit-build-core, the latter up to 0.11)
+_EDITABLE_HELPER = re.compile(r"_editable_(impl|skbc)_\w+|_\w+_editable(_loader)?")
+# What the helpers of meson-python and scikit-build-core call with the names of the modules
+_EDITABLE_HELPER_CALLS = {"install", "install_inplace", "MesonpyMetaFinder"}
 
 
 def _dist_name(dist: Distribution) -> str | None:
@@ -30,32 +36,57 @@ def _dist_files(dist: Distribution) -> Sequence[PackagePath]:
 
 
 def _top_level_names(dist: Distribution) -> set[str]:
-    """Return the top-level names of a distribution like `packages_distributions()`."""
+    """Return the top-level names of a distribution.
+
+    Like `packages_distributions()`, but without files and folders that aren't modules.
+    """
     declared = _read_dist_file(dist, "top_level.txt", lambda: dist.read_text("top_level.txt"))
     if declared_names := (declared or "").split():
         return set(declared_names)
     names: set[str] = set()
     for file in _dist_files(dist):
-        name = file.parts[0] if len(file.parts) > 1 else inspect.getmodulename(file) or str(file)
-        if name.startswith(_EDITABLE_HELPER):
+        if len(file.parts) > 1:
+            names.add(file.parts[0])
+        elif file.suffix == ".py" and _EDITABLE_HELPER.fullmatch(file.stem):
             names |= _mapped_packages(file)
-        else:
+        elif name := inspect.getmodulename(file):  # None e.g. for a LICENSE file
             names.add(name)
-    return {name for name in names if "." not in name}
+    # pip records the bytecode of single modules as __pycache__/<name>.cpython-314.pyc
+    return {name for name in names if "." not in name and name != "__pycache__"}
 
 
 def _mapped_packages(helper: PackagePath) -> set[str]:
-    """Return the top-level packages an `_editable_impl_<name>.py` makes importable.
+    """Return the top-level packages the helper module of an editable install makes importable.
 
     Build backends that use the `editables` library (hatchling with `dev-mode-exact`,
     pdm-backend with `editable-backend = "editables"`) install this module instead of the
     package, with lines like `F.map_module('foo.bar', '/path/to/foo/bar/__init__.py')`.
+    Those of meson-python and scikit-build-core end with a call like
+    `install('dist-name', {'foo'}, ...)` or `install({'foo.bar': '/path/to/bar.py'}, ...)`,
+    in a function if they are started by a `.start` file (Python 3.15).
     """
     try:
         content = helper.read_text(encoding="utf-8")
     except OSError, UnicodeDecodeError:
         return set()
-    return set(re.findall(r"^F\.map_module\(['\"](\w+)", content, re.MULTILINE))
+    if helper.name.startswith("_editable_impl_"):
+        return set(re.findall(r"^F\.map_module\(['\"](\w+)", content, re.MULTILINE))
+    try:
+        tree = ast.parse(content)
+    except SyntaxError, ValueError:
+        return set()
+    modules: set[str] = set()
+    for node in ast.walk(tree):
+        match node:
+            case ast.Call(func=ast.Name(id=name)) if name in _EDITABLE_HELPER_CALLS:
+                # The second argument of install_inplace() are directories
+                for arg in node.args[: 1 if name == "install_inplace" else 2]:
+                    with contextlib.suppress(ValueError):  # not a literal
+                        value = ast.literal_eval(arg)
+                        if isinstance(value, dict | set | list):
+                            modules.update(map(str, value))
+    names = {module.partition(".")[0] for module in modules}
+    return {name for name in names if name.isidentifier()}
 
 
 def _add_dist(mapping: dict[str, list[str]], package: str, name: str) -> None:
@@ -68,17 +99,34 @@ def _add_dist(mapping: dict[str, list[str]], package: str, name: str) -> None:
         dists.append(name)
 
 
+def _named_distributions() -> list[tuple[str, Distribution]]:
+    """Return all distributions that have a name, in a stable order.
+
+    `distributions()` lists the directories in sys.path order, but the distributions of
+    one directory like the file system does: those are sorted by name here.
+    """
+    found: list[tuple[int, str, str, Distribution]] = []
+    directories: dict[str | None, int] = {}
+    for dist in distributions():
+        if name := _dist_name(dist):
+            directory = _read_dist_file(dist, "location", lambda d=dist: str(d.locate_file("")))
+            position = directories.setdefault(directory, len(directories))
+            found.append((position, _normalize_dist(name), name, dist))
+    found.sort(key=lambda item: item[:3])
+    return [(name, dist) for *_, name, dist in found]
+
+
 def _packages_distributions() -> dict[str, list[str]]:
     """Like `importlib.metadata.packages_distributions()`, skipping broken distributions.
 
     For a distribution without metadata (e.g. left over from an interrupted uninstall)
-    the original has the name None on Python 3.14 and raises on 3.15.
+    the original has the name None on Python 3.14 and raises on 3.15. It also lists
+    `__pycache__` and files without a suffix as packages.
     """
     result: dict[str, list[str]] = {}
-    for dist in distributions():
-        if name := _dist_name(dist):
-            for pkg in _top_level_names(dist):
-                _add_dist(result, pkg, name)
+    for name, dist in _named_distributions():
+        for pkg in _top_level_names(dist):
+            _add_dist(result, pkg, name)
     return result
 
 
@@ -147,6 +195,16 @@ def _primary_package(distribution_name: str, packages: Iterable[str]) -> str | N
     return next((p for p in candidates if _normalize(p) == target), candidates[0])
 
 
+def _primary_distribution(package_name: str, dists: Sequence[str]) -> str:
+    """Pick the distribution a package belongs to if several install files into it.
+
+    Prefers the one named like the package (plugins often add modules to the package
+    of the application), otherwise the first one.
+    """
+    target = _normalize(package_name)
+    return next((dist for dist in dists if _normalize(dist) == target), dists[0])
+
+
 @cache
 def get_packages_distributions() -> Mapping[str, Sequence[str]]:
     """Cached mapping of top-level packages to their distributions (read-only).
@@ -156,9 +214,8 @@ def get_packages_distributions() -> Mapping[str, Sequence[str]]:
     """
     mapping = {pkg: list(dists) for pkg, dists in _packages_distributions().items()}
     known = {dist for dists in mapping.values() for dist in dists}
-    for dist in distributions():
-        name = _dist_name(dist)
-        if not name or name in known:
+    for name, dist in _named_distributions():
+        if name in known:
             continue
         for pkg in _editable_packages(dist):
             _add_dist(mapping, pkg, name)
@@ -173,7 +230,7 @@ def _get_normalized_pkg_dist_map() -> dict[str, str]:
         A dictionary mapping normalized package names to their distribution names.
     """
     result = {
-        pkg.lower().replace("-", "_"): dists[0]
+        pkg.lower().replace("-", "_"): _primary_distribution(pkg, dists)
         for pkg, dists in get_packages_distributions().items()
     }
     # Names without leading underscore must not replace another package's real name
@@ -231,6 +288,10 @@ def package_to_distributions(package_name: str) -> list[str] | None:
 def package_to_distribution(package_name: str) -> str | None:
     """Convert a package name to its distribution name.
 
+    If several distributions install files into the package, returns the one named like
+    the package, else the first one (sys.path order, then alphabetical). Use
+    package_to_distributions() to get all of them.
+
     Args:
         package_name: The name of the package
 
@@ -252,7 +313,7 @@ def package_to_distribution(package_name: str) -> str | None:
     # First try direct lookup
     pkg_dist_map = get_packages_distributions()
     if package_name in pkg_dist_map:
-        return pkg_dist_map[package_name][0]
+        return _primary_distribution(package_name, pkg_dist_map[package_name])
 
     # Try normalized lookup with and without underscore prefix
     try:
